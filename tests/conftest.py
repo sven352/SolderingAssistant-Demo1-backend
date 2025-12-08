@@ -92,3 +92,14 @@ def temp_dir(tmp_path):
     temp = tmp_path / "temp"
     temp.mkdir()
     return temp
+
+
+@pytest.fixture
+def real_project_dir():
+    """Real PCB project directory for integration testing"""
+    project_path = Path(r"C:\Users\was\Documents\SIPBB\Flexi-THT\2512_008_02_Pogo_Pin_v1.01")
+    if project_path.exists():
+        return project_path
+    else:
+        pytest.skip(f"Real project directory not found: {project_path}")
+        return None
