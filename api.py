@@ -156,15 +156,15 @@ async def run_solder_analysis(payload: RunSolderAnalysisRequest):
 async def execute_analysis_workflow(project_id: str, project_dir: str):
     """Execute the analysis workflow with real-time updates"""
     
-    # Define the workflow nodes (for now, only execute the first one)
+    # Define the workflow nodes
     nodes = [
         "IdentifyRelevantFiles",
+        "ExtractTHTComponents",
+        "ExtractComponentPositions",
+        "ExtractLayerThickness",
+        "ExtractHoleDiameters",
+        "ExtractHolePositions",
         # TODO: Add remaining nodes when ready
-        # "ExtractTHTComponents",
-        # "ExtractComponentPositions",
-        # "ExtractLayerThickness",
-        # "ExtractHoleDiameters",
-        # "ExtractHolePositions",
         # "ExtractComponentData",
         # "MatchPinsToHoles",
         # "CalculateSolderVolume"
@@ -206,57 +206,93 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
         files = await loop.run_in_executor(executor, calculator.identify_files_node)
         await send_node_update(project_id, nodes[0], "completed", {"input": {}}, {"files": files})
         
-        # TODO: Add remaining nodes when ready
-        # # Node 2: Extract THT components
-        # await send_node_update(project_id, nodes[1], "running", {"bom_file": files['bom']})
-        # tht_components_raw = await loop.run_in_executor(
-        #     executor, 
-        #     calculator.extract_tht_components_node,
-        #     files['bom']
-        # )
-        # await send_node_update(project_id, nodes[1], "completed", 
-        #                      {"bom_file": files['bom']}, 
-        #                      {"tht_components": tht_components_raw})
+        # Nodes 2-6: Execute in parallel
+        # Node 2: Extract THT components
+        async def extract_tht():
+            await send_node_update(project_id, nodes[1], "running", {"bom_file": files['bom']})
+            result = await loop.run_in_executor(
+                executor, 
+                calculator.extract_tht_components_node,
+                files['bom']
+            )
+            await send_node_update(project_id, nodes[1], "completed", 
+                                 {"bom_file": files['bom']}, 
+                                 {"tht_components_count": len(result) if result else 0})
+            return ('tht_components', result)
         
-        # # Node 3: Extract component positions
-        # await send_node_update(project_id, nodes[2], "running", {"pick_place_file": files['pick_and_place']})
-        # positions = await loop.run_in_executor(
-        #     executor,
-        #     calculator.extract_positions_node,
-        #     files['pick_and_place']
-        # )
-        # await send_node_update(project_id, nodes[2], "completed",
-        #                      {"pick_place_file": files['pick_and_place']},
-        #                      {"positions": positions})
+        # Node 3: Extract component positions
+        async def extract_positions():
+            await send_node_update(project_id, nodes[2], "running", {"pick_place_file": files['pick_and_place']})
+            result = await loop.run_in_executor(
+                executor,
+                calculator.extract_positions_node,
+                files['pick_and_place']
+            )
+            await send_node_update(project_id, nodes[2], "completed",
+                                 {"pick_place_file": files['pick_and_place']},
+                                 {"positions_count": len(result) if result else 0})
+            return ('positions', result)
         
-        # # Node 4: Extract layer thickness
-        # await send_node_update(project_id, nodes[3], "running", {"layer_stack_file": files['layer_stack']})
-        # layer_thickness = await loop.run_in_executor(
-        #     executor,
-        #     calculator.extract_layer_thickness_node,
-        #     files['layer_stack']
-        # )
-        # calculator.layer_thickness = layer_thickness
-        # await send_node_update(project_id, nodes[3], "completed",
-        #                      {"layer_stack_file": files['layer_stack']},
-        #                      {"layer_thickness": layer_thickness})
+        # Node 4: Extract layer thickness
+        async def extract_layer_thickness():
+            await send_node_update(project_id, nodes[3], "running", {"layer_stack_file": files['layer_stack']})
+            result = await loop.run_in_executor(
+                executor,
+                calculator.extract_layer_thickness_node,
+                files['layer_stack']
+            )
+            calculator.layer_thickness = result
+            await send_node_update(project_id, nodes[3], "completed",
+                                 {"layer_stack_file": files['layer_stack']},
+                                 {"layer_thickness": result})
+            return ('layer_thickness', result)
         
-        # # Node 5: Extract hole diameters
-        # await send_node_update(project_id, nodes[4], "running", {"drill_diameters_file": files['drill_diameters']})
-        # diameters = await loop.run_in_executor(
-        #     executor,
-        #     calculator.extract_hole_diameters_node,
-        #     files['drill_diameters']
-        # )
-        # await send_node_update(project_id, nodes[4], "completed",
-        #                      {"drill_diameters_file": files['drill_diameters']},
-        #                      {"diameters": diameters})
+        # Node 5: Extract hole diameters
+        async def extract_diameters():
+            await send_node_update(project_id, nodes[4], "running", {"drill_diameters_file": files['drill_diameters']})
+            result = await loop.run_in_executor(
+                executor,
+                calculator.extract_hole_diameters_node,
+                files['drill_diameters']
+            )
+            await send_node_update(project_id, nodes[4], "completed",
+                                 {"drill_diameters_file": files['drill_diameters']},
+                                 {"diameters_count": len(result) if result else 0})
+            return ('diameters', result)
         
-        # # Node 6: Extract hole positions
-        # # ... remaining nodes ...
+        # Node 6: Extract hole positions  
+        async def extract_hole_positions():
+            await send_node_update(project_id, nodes[5], "running", {"drill_positions_file": files['drill_positions']})
+            result = await loop.run_in_executor(
+                executor,
+                lambda: calculator.extract_hole_positions_node(files['drill_positions'])
+            )
+            await send_node_update(project_id, nodes[5], "completed",
+                                 {"drill_positions_file": files['drill_positions']},
+                                 {"holes_count": len(result) if result else 0})
+            return ('holes', result)
         
-        # Return the results (only first node for now)
-        return {"files": files}
+        # Execute all parallel tasks
+        parallel_tasks = [
+            extract_tht(),
+            extract_positions(),
+            extract_layer_thickness(),
+            extract_diameters(),
+            extract_hole_positions()
+        ]
+        
+        results_list = await asyncio.gather(*parallel_tasks, return_exceptions=True)
+        
+        # Process results
+        results = {"files": files}
+        for item in results_list:
+            if isinstance(item, Exception):
+                # Handle exceptions from individual tasks
+                continue
+            key, value = item
+            results[key] = value
+        
+        return results
         
     except Exception as e:
         # Find which node failed
