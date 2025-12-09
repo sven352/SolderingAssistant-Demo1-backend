@@ -8,12 +8,15 @@ import zipfile
 import shutil
 import asyncio
 import json
+import logging
 from typing import Dict, List, Any
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import functools
 
 from tht_solder_calc_refactored import THTSolderCalculator  # assumes same folder as api.py
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 PROJECTS_DIR = BASE_DIR / "projects"
@@ -182,11 +185,33 @@ async def execute_analysis_workflow(project_id: str, project_dir: str):
         # Execute workflow with tracking (only first node for now)
         results = await execute_with_tracking(calculator, project_id, nodes)
         
+        # Convert results to JSON-serializable format
+        serializable_results = {}
+        for key, value in results.items():
+            try:
+                # Try to convert Pydantic models or other objects to dict
+                if hasattr(value, 'model_dump'):
+                    serializable_results[key] = value.model_dump()
+                elif hasattr(value, 'dict'):
+                    serializable_results[key] = value.dict()
+                elif isinstance(value, list):
+                    serializable_results[key] = [
+                        item.model_dump() if hasattr(item, 'model_dump') else 
+                        item.dict() if hasattr(item, 'dict') else 
+                        item for item in value
+                    ]
+                else:
+                    serializable_results[key] = value
+            except Exception as e:
+                logger.warning(f"Could not serialize {key}: {e}")
+                serializable_results[key] = str(value)
+        
         # Send completion message
         await broadcast_to_project(project_id, {
             "type": "workflow_complete",
-            "results": results
+            "results": serializable_results
         })
+        logger.info(f"Workflow complete for project {project_id}. Results keys: {serializable_results.keys()}")
         
     except Exception as e:
         await broadcast_to_project(project_id, {
@@ -206,7 +231,10 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
         files = await loop.run_in_executor(executor, calculator.identify_files_node)
         await send_node_update(project_id, nodes[0], "completed", {"input": {}}, {"files": files})
         
-        # Nodes 2-6: Execute in parallel
+        # Nodes 2-6: Execute in parallel with dependencies
+        # First batch: Nodes that only depend on files (can run in parallel)
+        parallel_batch_1 = []
+        
         # Node 2: Extract THT components
         async def extract_tht():
             await send_node_update(project_id, nodes[1], "running", {"bom_file": files['bom']})
@@ -260,37 +288,65 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
                                  {"diameters_count": len(result) if result else 0})
             return ('diameters', result)
         
-        # Node 6: Extract hole positions  
+        # Execute first batch in parallel
+        parallel_batch_1 = [
+            extract_tht(),
+            extract_positions(),
+            extract_layer_thickness(),
+            extract_diameters()
+        ]
+        
+        results_batch_1 = await asyncio.gather(*parallel_batch_1, return_exceptions=True)
+        
+        # Process batch 1 results
+        results = {"files": files}
+        diameters = None
+        layer_thickness = None
+        
+        for item in results_batch_1:
+            if isinstance(item, Exception):
+                logger.error(f"Error in batch 1: {item}")
+                continue
+            key, value = item
+            results[key] = value
+            if key == 'diameters':
+                diameters = value
+            elif key == 'layer_thickness':
+                layer_thickness = value
+        
+        # Node 6: Extract hole positions (depends on diameters and layer_thickness)
         async def extract_hole_positions():
-            await send_node_update(project_id, nodes[5], "running", {"drill_positions_file": files['drill_positions']})
-            result = await loop.run_in_executor(
-                executor,
-                lambda: calculator.extract_hole_positions_node(files['drill_positions'])
-            )
+            await send_node_update(project_id, nodes[5], "running", 
+                                 {"drill_positions_file": files['drill_positions'],
+                                  "diameters": len(diameters) if diameters else 0,
+                                  "layer_thickness": layer_thickness})
+            
+            from nodes.extract_hole_positions_node import ExtractHolePositionsNode
+            
+            def run_extract():
+                hole_positions_node = ExtractHolePositionsNode(
+                    project_dir=Path(calculator.project_dir),
+                    llm_json=calculator.llm_json,
+                    layer_thickness=layer_thickness or 1.6  # Default if not available
+                )
+                return hole_positions_node(
+                    drill_positions_file=files['drill_positions'],
+                    diameters=diameters or {}
+                )
+            
+            result = await loop.run_in_executor(executor, run_extract)
             await send_node_update(project_id, nodes[5], "completed",
                                  {"drill_positions_file": files['drill_positions']},
                                  {"holes_count": len(result) if result else 0})
             return ('holes', result)
         
-        # Execute all parallel tasks
-        parallel_tasks = [
-            extract_tht(),
-            extract_positions(),
-            extract_layer_thickness(),
-            extract_diameters(),
-            extract_hole_positions()
-        ]
-        
-        results_list = await asyncio.gather(*parallel_tasks, return_exceptions=True)
-        
-        # Process results
-        results = {"files": files}
-        for item in results_list:
-            if isinstance(item, Exception):
-                # Handle exceptions from individual tasks
-                continue
-            key, value = item
-            results[key] = value
+        # Execute node 6 after batch 1 completes
+        try:
+            holes_key, holes_value = await extract_hole_positions()
+            results[holes_key] = holes_value
+        except Exception as e:
+            logger.error(f"Error extracting hole positions: {e}")
+            # Continue even if hole positions fail
         
         return results
         
