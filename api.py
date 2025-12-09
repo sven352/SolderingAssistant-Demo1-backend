@@ -13,6 +13,7 @@ from typing import Dict, List, Any
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import functools
+from dataclasses import asdict, is_dataclass
 
 from tht_solder_calc_refactored import THTSolderCalculator  # assumes same folder as api.py
 
@@ -60,17 +61,25 @@ class NodeStatus(BaseModel):
 
 async def broadcast_to_project(project_id: str, message: dict):
     """Send message to all WebSocket connections for a project"""
+    logger.info(f"Broadcasting message type '{message.get('type')}' to project {project_id}")
+    logger.info(f"Active connections: {list(active_connections.keys())}")
+    logger.info(f"Connections for this project: {len(active_connections.get(project_id, []))}")
+    
     if project_id in active_connections:
         disconnected = []
         for websocket in active_connections[project_id]:
             try:
                 await websocket.send_json(message)
-            except:
+                logger.info(f"Successfully sent message to WebSocket")
+            except Exception as e:
+                logger.error(f"Failed to send WebSocket message: {e}")
                 disconnected.append(websocket)
         
         # Clean up disconnected clients
         for ws in disconnected:
             active_connections[project_id].remove(ws)
+    else:
+        logger.warning(f"No active connections found for project {project_id}")
 
 
 class RunSolderAnalysisRequest(BaseModel):
@@ -189,13 +198,17 @@ async def execute_analysis_workflow(project_id: str, project_dir: str):
         serializable_results = {}
         for key, value in results.items():
             try:
+                # Handle dataclasses
+                if is_dataclass(value):
+                    serializable_results[key] = asdict(value)
                 # Try to convert Pydantic models or other objects to dict
-                if hasattr(value, 'model_dump'):
+                elif hasattr(value, 'model_dump'):
                     serializable_results[key] = value.model_dump()
                 elif hasattr(value, 'dict'):
                     serializable_results[key] = value.dict()
                 elif isinstance(value, list):
                     serializable_results[key] = [
+                        asdict(item) if is_dataclass(item) else
                         item.model_dump() if hasattr(item, 'model_dump') else 
                         item.dict() if hasattr(item, 'dict') else 
                         item for item in value
