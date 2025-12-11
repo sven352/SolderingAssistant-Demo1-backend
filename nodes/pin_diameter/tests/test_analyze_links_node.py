@@ -32,7 +32,7 @@ def main():
         input_state = json.load(f)
     
     print("📥 Input State (from node_web_search_state.json):")
-    print(f"   Search Results: {len(input_state.get('search_results', []))} results")
+    pprint(input_state, indent=2)
     print()
     
     # Create node and execute
@@ -43,13 +43,17 @@ def main():
     print("=" * 70)
     print("📤 Output State:")
     print("=" * 70)
+    pprint(output_state, indent=2)
+    print()
     
     pdf_urls = output_state.get('candidate_pdf_urls', [])
     page_urls = output_state.get('candidate_page_urls', [])
     
-    print(f"✅ Categorization Complete:")
-    print(f"   📄 PDF URLs: {len(pdf_urls)}")
-    print(f"   🌐 Page URLs: {len(page_urls)}")
+    print("=" * 70)
+    print(f"📊 Summary: Categorization Complete")
+    print("=" * 70)
+    print(f"📄 PDF URLs: {len(pdf_urls)}")
+    print(f"🌐 Page URLs: {len(page_urls)}")
     print()
     
     if pdf_urls:

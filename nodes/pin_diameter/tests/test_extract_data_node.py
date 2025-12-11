@@ -42,8 +42,15 @@ def main():
     pdf_text = input_state.get('pdf_text')
     
     print("📥 Input State (from node_scrape_pdf_state.json):")
-    print(f"   PDF URL: {final_pdf_url if final_pdf_url else 'None'}")
-    print(f"   PDF Text: {len(pdf_text) if pdf_text else 0} characters")
+    
+    # Display input state but truncate long text fields
+    input_display = input_state.copy()
+    if input_display.get('pdf_text') and len(input_display['pdf_text']) > 500:
+        input_display['pdf_text'] = input_display['pdf_text'][:500] + '... (truncated)'
+    if input_display.get('pdf_images'):
+        input_display['pdf_images'] = [f"<binary_image_{i}>" for i in range(len(input_display['pdf_images']))]
+    
+    pprint(input_display, indent=2)
     print()
     
     if not final_pdf_url or not pdf_text:
@@ -98,8 +105,22 @@ def main():
     print("📤 Output State:")
     print("=" * 70)
     
+    # Display output state but truncate long text fields
+    output_display = output_state.copy()
+    if output_display.get('pdf_text') and len(output_display['pdf_text']) > 500:
+        output_display['pdf_text'] = output_display['pdf_text'][:500] + '... (truncated)'
+    if output_display.get('pdf_images'):
+        output_display['pdf_images'] = [f"<binary_image_{i}>" for i in range(len(output_display['pdf_images']))]
+    
+    pprint(output_display, indent=2)
+    print()
+    
     pin_diameter = output_state.get('pin_diameter')
     feedback = output_state.get('feedback')
+    
+    print("=" * 70)
+    print("📊 Summary")
+    print("=" * 70)
     
     if pin_diameter:
         print(f"✅ Pin Diameter Extracted: {pin_diameter}")

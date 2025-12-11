@@ -41,7 +41,7 @@ def main():
     pdf_urls = input_state.get('candidate_pdf_urls', [])
     
     print("📥 Input State (from node_scrape_page_state.json):")
-    print(f"   Candidate PDF URLs: {len(pdf_urls)}")
+    pprint(input_state, indent=2)
     print()
     
     if not pdf_urls:
@@ -80,9 +80,23 @@ def main():
     print("📤 Output State:")
     print("=" * 70)
     
+    # Display output state but truncate long text fields
+    output_display = output_state.copy()
+    if output_display.get('pdf_text') and len(output_display['pdf_text']) > 500:
+        output_display['pdf_text'] = output_display['pdf_text'][:500] + '... (truncated)'
+    if output_display.get('pdf_images'):
+        output_display['pdf_images'] = [f"<binary_image_{i}>" for i in range(len(output_display['pdf_images']))]
+    
+    pprint(output_display, indent=2)
+    print()
+    
     final_pdf_url = output_state.get('final_pdf_url')
     pdf_text = output_state.get('pdf_text')
     pdf_images = output_state.get('pdf_images', [])
+    
+    print("=" * 70)
+    print("📊 Summary")
+    print("=" * 70)
     
     if final_pdf_url:
         print("✅ Valid datasheet found!")

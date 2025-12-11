@@ -35,8 +35,7 @@ def main():
     initial_pdf_count = len(input_state.get('candidate_pdf_urls', []))
     
     print("📥 Input State (from node_analyze_links_state.json):")
-    print(f"   Candidate Page URLs: {len(page_urls)}")
-    print(f"   Initial PDF URLs: {initial_pdf_count}")
+    pprint(input_state, indent=2)
     print()
     
     if page_urls:
@@ -60,13 +59,17 @@ def main():
     print("=" * 70)
     print("📤 Output State:")
     print("=" * 70)
+    pprint(output_state, indent=2)
+    print()
     
     final_pdf_urls = output_state.get('candidate_pdf_urls', [])
     new_pdfs = len(final_pdf_urls) - initial_pdf_count
     
-    print(f"✅ Scraping Complete:")
-    print(f"   📄 Total PDF URLs: {len(final_pdf_urls)}")
-    print(f"   ➕ New PDFs found: {new_pdfs}")
+    print("=" * 70)
+    print(f"📊 Summary: Scraping Complete")
+    print("=" * 70)
+    print(f"📄 Total PDF URLs: {len(final_pdf_urls)}")
+    print(f"➕ New PDFs found: {new_pdfs}")
     print()
     
     if new_pdfs > 0:
