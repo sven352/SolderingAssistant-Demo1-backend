@@ -50,11 +50,11 @@ def main():
     print()
     
     node = ExtractComponentDataNode(
-        temp_dir=TEMP_DIR,
+        project_dir=PROJECT_DIR,
         llm_json=llm_json,
         openai_client=openai_client
     )
-    result = node(component_info=COMPONENT_INFO)
+    result = node.execute(component_info=COMPONENT_INFO)
     
     print("=" * 70)
     print("✅ Extracted Component Data:")

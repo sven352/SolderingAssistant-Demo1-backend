@@ -1,0 +1,106 @@
+"""Node for inferring component dimensions from attributes."""
+
+import logging
+from typing import Dict, Any
+from langchain_openai import ChatOpenAI
+
+logger = logging.getLogger(__name__)
+
+
+class InferDimensionsNode:
+    """Infers component width and length from attributes."""
+    
+    def __init__(self, llm: ChatOpenAI):
+        """Initialize the infer dimensions node.
+        
+        Args:
+            llm: Language model for dimension inference
+        """
+        self.llm = llm
+    
+    def execute(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute the node to infer dimensions.
+        
+        Args:
+            state: Current workflow state
+            
+        Returns:
+            Updated state with inferred dimensions
+        """
+        logger.info("Inferring component width and length from attributes")
+        
+        if not state.get("attributes"):
+            logger.warning("No attributes available to infer dimensions")
+            state["dimensions"] = {
+                "width": "N/A",
+                "length": "N/A",
+                "width_explanation": "Not enough data",
+                "length_explanation": "Not enough data"
+            }
+            return state
+        
+        try:
+            prompt = (
+                f"Given the following product attributes for {state['manufacturer']} {state['part_number']}: "
+                f"{', '.join(f'{k}: {v}' for k, v in state['attributes'].items())}, "
+                "infer the approximate width and length of the component in millimeters (mm) based on fields like "
+                "'Overall Contact Length', 'Pitch - Mating', 'Number of Positions', or similar. "
+                "Return only a dictionary in the format "
+                "{'width': '<value>', 'length': '<value>', 'width_explanation': '<explanation>', 'length_explanation': '<explanation>'} "
+                "with units (e.g., {'width': '10mm', 'length': '20mm', 'width_explanation': 'Calculated from Number of Positions and Pitch', "
+                "'length_explanation': 'Based on Overall Contact Length'}) if inference is possible, or "
+                "{'width': 'N/A', 'length': 'N/A', 'width_explanation': 'Not enough data', 'length_explanation': 'Not enough data'} if not."
+            )
+            
+            response = self.llm.invoke(prompt)
+            
+            if isinstance(response.content, list):
+                text_content = " ".join(
+                    item.get("text", "")
+                    for item in response.content
+                    if isinstance(item, dict) and "text" in item
+                )
+            else:
+                text_content = str(response.content).strip() if response.content else ""
+            
+            logger.info(f"Dimension inference response: {text_content}")
+            
+            # Parse the response into a dictionary
+            dimensions: Dict[str, str] = {}
+            if text_content.startswith("{") and text_content.endswith("}"):
+                try:
+                    # Simple parsing assuming the response is a valid dictionary string
+                    pairs = text_content[1:-1].split(", ")
+                    for pair in pairs:
+                        if ": " in pair:
+                            key, value = pair.split(": ", 1)
+                            dimensions[key.strip("'").strip('"')] = value.strip("'").strip('"')
+                except Exception as e:
+                    logger.error(f"Failed to parse dimensions: {str(e)}")
+                    dimensions = {
+                        "width": "N/A",
+                        "length": "N/A",
+                        "width_explanation": "Not enough data",
+                        "length_explanation": "Not enough data"
+                    }
+            else:
+                dimensions = {
+                    "width": "N/A",
+                    "length": "N/A",
+                    "width_explanation": "Not enough data",
+                    "length_explanation": "Not enough data"
+                }
+            
+            state["dimensions"] = dimensions
+            logger.info(f"Inferred dimensions: {dimensions}")
+            
+        except Exception as e:
+            logger.error(f"Dimension inference failed: {str(e)}")
+            state["dimensions"] = {
+                "width": "N/A",
+                "length": "N/A",
+                "width_explanation": "Not enough data",
+                "length_explanation": "Not enough data"
+            }
+        
+        return state

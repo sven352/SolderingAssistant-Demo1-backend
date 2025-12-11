@@ -1,0 +1,25 @@
+{
+  "ref_id": "J1",
+  "manufacturer_name": "Omron Electronics",
+  "manufacturer_part_number": "XG8T-0831",
+  "search_query": "\"Omron Electronics XG8T-0831 datasheet filetype:pdf site:digi-key.com OR site:omron.com\"",
+  "retry_count": 0,
+  "max_retries": 2,
+  "feedback": "",
+  "candidate_page_urls": [],
+  "pin_diameter": null,
+  "pdf_text": null,
+  "pdf_images": [],
+  "search_results": [
+    {
+      "url": "https://components.omron.com/us-en/technical-support/standards-certification?utm_source=openai",
+      "title": "Standards Certification | OMRON Device ＆ Module Solutions - Americas",
+      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for use with various sockets, including the XG4M flat cable connector and the XG5 discrete-wire IDC connector. It features a low-pr"
+    },
+    {
+      "url": "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai",
+      "title": "XJ8/XG8S/XG8T",
+      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for use with various sockets, including the XG4M flat cable connector and the XG5 discrete-wire IDC connector. It features a low-pr"
+    }
+  ]
+}

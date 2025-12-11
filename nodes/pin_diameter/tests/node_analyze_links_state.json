@@ -1,0 +1,24 @@
+{
+  "ref_id": "J1",
+  "manufacturer_name": "Omron Electronics",
+  "manufacturer_part_number": "XG8T-0831",
+  "search_query": "Omron Electronics XG8T-0831 datasheet filetype:pdf OR site:digi-key.com OR site:omron.com",
+  "search_results": [
+    {
+      "url": "https://www.digikey.com/en/products/detail/omron-electronics-inc-emc-div/XG8T-0831/1829456?utm_source=openai",
+      "title": "XG8T-0831 Omron Electronics Inc-EMC Div | Connectors, Interconnects | DigiKey",
+      "snippet": "The Omron Electronics XG8T-0831 is an 8-position, 2.54mm pitch vertical header connector. You can find its datasheet and detailed specifications on DigiKey's website: ([digikey.com](https://www.digik"
+    }
+  ],
+  "candidate_pdf_urls": [],
+  "candidate_page_urls": [
+    "https://www.digikey.com/en/products/detail/omron-electronics-inc-emc-div/XG8T-0831/1829456?utm_source=openai"
+  ],
+  "final_pdf_url": null,
+  "retry_count": 0,
+  "max_retries": 2,
+  "feedback": "",
+  "pin_diameter": null,
+  "pdf_text": null,
+  "pdf_images": []
+}

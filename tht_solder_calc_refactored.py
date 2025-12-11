@@ -96,7 +96,7 @@ class THTSolderCalculator:
         )
 
         self.extract_component_data_node = ExtractComponentDataNode(
-            temp_dir=self.temp_dir,
+            project_dir=self.project_dir,
             llm_json=self.llm_json,
             openai_client=self.openai_client
         )
@@ -154,7 +154,7 @@ class THTSolderCalculator:
             # Step 3 & 4: Process component data and create THTComponent objects
             for comp in tht_components_raw:
                 ref_id = comp['ref_id']
-                component_data = self.extract_component_data_node(component_info=comp)
+                component_data = self.extract_component_data_node.execute(component_info=comp)
                 logger.info(f"component_data_for_{ref_id}:\n{pformat(component_data)}")
 
                 new_component = THTComponent(
