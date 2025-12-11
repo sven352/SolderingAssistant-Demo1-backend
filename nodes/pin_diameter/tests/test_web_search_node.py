@@ -38,7 +38,7 @@ def main():
         input_state = json.load(f)
     
     print("📥 Input State (from node_generate_query_state.json):")
-    print(f"   Search Query: {input_state.get('search_query')}")
+    pprint(input_state, indent=2)
     print()
     
     # Initialize LLM
@@ -59,21 +59,25 @@ def main():
     print("=" * 70)
     print("📤 Output State:")
     print("=" * 70)
+    pprint(output_state, indent=2)
+    print()
     
     # Show search results summary
     results = output_state.get('search_results', [])
-    print(f"✅ Found {len(results)} search results")
-    print()
+    print("=" * 70)
+    print(f"📊 Summary: Found {len(results)} search results")
+    print("=" * 70)
     
     if results:
-        print("📋 Search Results:")
+        print()
         for i, result in enumerate(results, 1):
-            print(f"\n   Result {i}:")
-            print(f"   Title: {result.get('title', 'N/A')[:60]}...")
-            print(f"   URL:   {result.get('url', 'N/A')}")
-            print(f"   Snippet: {result.get('snippet', 'N/A')[:80]}...")
+            print(f"Result {i}:")
+            print(f"  Title: {result.get('title', 'N/A')}")
+            print(f"  URL:   {result.get('url', 'N/A')}")
+            print(f"  Snippet: {result.get('snippet', 'N/A')[:100]}...")
+            print()
     else:
-        print("⚠️  No search results found")
+        print("\n⚠️  No search results found")
         if output_state.get('feedback'):
             print(f"   Feedback: {output_state['feedback']}")
     
