@@ -6,7 +6,7 @@ from .web_search_node import WebSearchNode
 from .analyze_links_node import AnalyzeLinksNode
 from .scrape_page_node import ScrapePageNode
 from .scrape_pdf_node import ScrapePdfNode
-from .extract_data_node import ExtractDataNode
+from .pin_diameter_from_image_node import PinDiameterFromImageNode
 from .pin_diameter_workflow import PinDiameterWorkflow
 
 __all__ = [
@@ -16,6 +16,6 @@ __all__ = [
     "AnalyzeLinksNode",
     "ScrapePageNode",
     "ScrapePdfNode",
-    "ExtractDataNode",
+    "PinDiameterFromImageNode",
     "PinDiameterWorkflow",
 ]

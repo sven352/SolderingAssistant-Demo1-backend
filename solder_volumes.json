@@ -1,0 +1,26 @@
+[
+  {
+    "component_id": "J1",
+    "hole_x": -0.5406,
+    "hole_y": -1.7128,
+    "solder_volume_mm3": 0.2993306951999999
+  },
+  {
+    "component_id": "J1",
+    "hole_x": -1.7128,
+    "hole_y": 0.5406,
+    "solder_volume_mm3": 0.2993306951999999
+  },
+  {
+    "component_id": "J1",
+    "hole_x": 0.5406,
+    "hole_y": 1.7128,
+    "solder_volume_mm3": 0.2993306951999999
+  },
+  {
+    "component_id": "J1",
+    "hole_x": 1.7128,
+    "hole_y": -0.5406,
+    "solder_volume_mm3": 0.2993306951999999
+  }
+]

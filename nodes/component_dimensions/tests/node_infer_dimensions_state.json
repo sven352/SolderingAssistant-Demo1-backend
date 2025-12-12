@@ -1,0 +1,37 @@
+{
+  "manufacturer": "Omron Electronics",
+  "part_number": "XG8T-0831",
+  "search_query": "Omron Electronics XG8T-0831 site:*.com site:*.org -inurl:(login | signup)",
+  "candidate_urls": [
+    "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf",
+    "https://www.mouser.com/datasheet/2/307/XJ8_XG8S_XG8T_1110-12832.pdf",
+    "https://components.omron.com/us-en/datasheet_pdf/G065-E1.pdf"
+  ],
+  "attributes": {
+    "Model Number": "XG8T-0831",
+    "Number of Contacts": "8",
+    "Plating": "Gold",
+    "A": "10.2",
+    "B": "7.62",
+    "Mounting Hole Diameter": "0.8 ±0.1",
+    "Mounting Hole Pitch": "0.635 × 0.635",
+    "Housing Material": "Fiber-glass reinforced PPS resin (UL94V-0)",
+    "Contact Material": "Brass/nickel base",
+    "Contact Plating": "0.15-µm gold plating",
+    "Rated Voltage": "300 VAC",
+    "Rated Current": "2 A",
+    "Contact Resistance": "20 mΩ max. (at 20 mV, 100 mA max.)",
+    "Insulation Resistance": "1,000 MΩ min. (at 500 VDC)",
+    "Dielectric Strength": "750 VAC for 1 min (leakage current: 1 mA max.)",
+    "Total Insertion Force": "7.85 N max.",
+    "Total Removal Force": "0.98 N min.",
+    "Insertion Durability": "20 times",
+    "Ambient Operating Temperature": "−55 to 105°C (with no icing)"
+  },
+  "dimensions": {
+    "width": "10.2mm",
+    "length": "7.62mm",
+    "width_explanation": "Width is given directly as A: 10.2mm.",
+    "length_explanation": "Length is given directly as B: 7.62mm."
+  }
+}

@@ -9,7 +9,10 @@ from .extract_component_positions_node import ExtractComponentPositionsNode
 from .extract_layer_thickness_node import ExtractLayerThicknessNode
 from .extract_hole_diameters_node import ExtractHoleDiametersNode
 from .extract_hole_positions_node import ExtractHolePositionsNode
-from .extract_component_data_node import ExtractComponentDataNode
+
+from .pin_diameter import PinDiameterFromImageNode
+from .component_dimensions import DimensionWorkflow
+
 from .match_pins_to_holes_node import MatchPinsToHolesNode
 from .calculate_solder_volume_node import CalculateSolderVolumeNode
 
@@ -21,7 +24,9 @@ __all__ = [
     'ExtractLayerThicknessNode',
     'ExtractHoleDiametersNode',
     'ExtractHolePositionsNode',
-    'ExtractComponentDataNode',
+    'PinDiameterFromImageNode',
+    'DimensionWorkflow',
     'MatchPinsToHolesNode',
     'CalculateSolderVolumeNode',
+    
 ]

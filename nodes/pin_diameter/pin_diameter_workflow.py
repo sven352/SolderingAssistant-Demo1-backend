@@ -9,7 +9,7 @@ from .web_search_node import WebSearchNode
 from .analyze_links_node import AnalyzeLinksNode
 from .scrape_page_node import ScrapePageNode
 from .scrape_pdf_node import ScrapePdfNode
-from .extract_data_node import ExtractDataNode
+from .pin_diameter_from_image_node import PinDiameterFromImageNode
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ class PinDiameterWorkflow:
         self.analyze_links_node = AnalyzeLinksNode()
         self.scrape_page_node = ScrapePageNode()
         self.scrape_pdf_node = ScrapePdfNode(llm_json, pdf_images_dir)
-        self.extract_data_node = ExtractDataNode(llm_json, llm_vision)
+        self.extract_data_node = PinDiameterFromImageNode(llm_json, llm_vision)
     
     def execute(self, ref_id: str, manufacturer_name: str, manufacturer_part_number: str) -> Dict[str, Any]:
         """Execute the complete pin diameter extraction workflow.

@@ -9,7 +9,7 @@ from langchain_openai import ChatOpenAI
 logger = logging.getLogger(__name__)
 
 
-class ExtractDataNode:
+class PinDiameterFromImageNode:
     """Extracts pin diameter from PDF text and images."""
     
     PIN_MM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*mm", re.I)
@@ -77,6 +77,7 @@ class ExtractDataNode:
         img_prompt = (
             "Look at the image from a datasheet for a THT component. "
             "What is the pin diameter? "
+            "What is the hole diameter?"
             "Make sure that you don't confuse it with the hole diameter. "
             "Answer with just the value and unit (e.g., '0.5 mm'). "
             "If you cannot find it, answer 'null'."

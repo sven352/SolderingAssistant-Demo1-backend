@@ -38,7 +38,9 @@ class AnalyzeLinksNode:
                 continue
             seen_urls.add(url)
             
-            if url.lower().endswith(".pdf"):
+            # Check if URL points to a PDF (handle query parameters)
+            url_path = url.split('?')[0].lower()  # Remove query parameters
+            if url_path.endswith(".pdf"):
                 pdf_urls.append(url)
             elif any(domain in url.lower() for domain in self.TRUSTED_DOMAINS):
                 page_urls.append(url)

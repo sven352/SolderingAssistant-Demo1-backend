@@ -1,6 +1,8 @@
 """Node for inferring component dimensions from attributes."""
 
 import logging
+import json
+import re
 from typing import Dict, Any
 from langchain_openai import ChatOpenAI
 
@@ -67,29 +69,43 @@ class InferDimensionsNode:
             
             # Parse the response into a dictionary
             dimensions: Dict[str, str] = {}
-            if text_content.startswith("{") and text_content.endswith("}"):
+            
+            # Try to extract JSON from the response
+            try:
+                # Look for JSON object in the response
+                json_match = re.search(r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}', text_content)
+                if json_match:
+                    json_str = json_match.group(0)
+                    # Replace single quotes with double quotes for valid JSON
+                    json_str = json_str.replace("'", '"')
+                    dimensions = json.loads(json_str)
+                    logger.info(f"Successfully parsed dimensions from JSON")
+                else:
+                    raise ValueError("No JSON object found in response")
+                    
+            except (json.JSONDecodeError, ValueError) as e:
+                logger.error(f"Failed to parse dimensions as JSON: {str(e)}")
+                # Fallback: try to extract key-value pairs manually
                 try:
-                    # Simple parsing assuming the response is a valid dictionary string
-                    pairs = text_content[1:-1].split(", ")
-                    for pair in pairs:
-                        if ": " in pair:
-                            key, value = pair.split(": ", 1)
-                            dimensions[key.strip("'").strip('"')] = value.strip("'").strip('"')
-                except Exception as e:
-                    logger.error(f"Failed to parse dimensions: {str(e)}")
+                    dimensions = {}
+                    for key in ['width', 'length', 'width_explanation', 'length_explanation']:
+                        # Look for patterns like "width': '10mm'" or "'width': '10mm'"
+                        pattern = rf"['\"]?{key}['\"]?\s*:\s*['\"]([^'\"]+)['\"]"
+                        match = re.search(pattern, text_content)
+                        if match:
+                            dimensions[key] = match.group(1)
+                    
+                    if not dimensions:
+                        raise ValueError("Could not extract any dimensions")
+                        
+                except Exception as fallback_error:
+                    logger.error(f"Fallback parsing also failed: {str(fallback_error)}")
                     dimensions = {
                         "width": "N/A",
                         "length": "N/A",
                         "width_explanation": "Not enough data",
                         "length_explanation": "Not enough data"
                     }
-            else:
-                dimensions = {
-                    "width": "N/A",
-                    "length": "N/A",
-                    "width_explanation": "Not enough data",
-                    "length_explanation": "Not enough data"
-                }
             
             state["dimensions"] = dimensions
             logger.info(f"Inferred dimensions: {dimensions}")

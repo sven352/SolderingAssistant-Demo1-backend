@@ -11,7 +11,7 @@ This directory contains manual test scripts for testing each node in the pin dia
 - `node_analyze_links_state.json` - Output from AnalyzeLinksNode
 - `node_scrape_page_state.json` - Output from ScrapePageNode
 - `node_scrape_pdf_state.json` - Output from ScrapePdfNode
-- `node_extract_data_state.json` - Output from ExtractDataNode
+- `node_extract_data_state.json` - Output from PinDiameterFromImageNode
 
 ### Test Scripts
 - `test_start_node.py` - Tests workflow initialization

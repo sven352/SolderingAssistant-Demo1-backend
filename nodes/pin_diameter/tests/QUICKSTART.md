@@ -70,7 +70,7 @@ PDF images are saved in:
    URL:   https://www.digikey.com/en/products/detail/...
 ```
 
-### Test 7: ExtractDataNode
+### Test 7: PinDiameterFromImageNode
 ```
 ✅ Pin Diameter Extracted: 0.64 mm
    Method: Found in image

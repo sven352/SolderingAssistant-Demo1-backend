@@ -1,0 +1,12 @@
+{
+  "manufacturer": "Omron Electronics",
+  "part_number": "XG8T-0831",
+  "search_query": "Omron Electronics XG8T-0831 site:*.com site:*.org -inurl:(login | signup)",
+  "candidate_urls": [
+    "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf",
+    "https://www.mouser.com/datasheet/2/307/XJ8_XG8S_XG8T_1110-12832.pdf",
+    "https://components.omron.com/us-en/datasheet_pdf/G065-E1.pdf"
+  ],
+  "attributes": {},
+  "dimensions": {}
+}

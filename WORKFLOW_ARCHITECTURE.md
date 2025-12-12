@@ -143,16 +143,16 @@ Input: ref_id, manufacturer, part_number
           │ • Extract text   │
           │ • Extract images │
           │ • Validate       │
-          └────────┬─────────┘
+          └────────┬─────────────┘
                    │
                    ▼
-          ┌──────────────────┐
-          │ ExtractDataNode  │
-          │                  │
-          │ • Analyze images │ (GPT-4o Vision)
-          │ • Parse text     │ (GPT-4o)
-          │ • Regex search   │
-          └────────┬─────────┘
+          ┌──────────────────────────┐
+          │ PinDiameterFromImageNode │
+          │                          │
+          │ • Analyze images         │ (GPT-4o Vision)
+          │ • Parse text             │ (GPT-4o)
+          │ • Regex search           │
+          └────────┬─────────────────┘
                    │
                    ├────────────> Success? ─No─> Retry ┘
                    │                  │
@@ -193,10 +193,10 @@ gpt-4o-mini (Standard Text Processing)
 ├── InferDimensionsNode
 ├── GenerateQueryNode
 ├── WebSearchNode
-└── ExtractDataNode (text only)
+└── PinDiameterFromImageNode (text only)
 
 gpt-4o (Vision-Enabled)
-└── ExtractDataNode (image analysis)
+└── PinDiameterFromImageNode (image analysis)
 
 
 ═══════════════════════════════════════════════════════════════

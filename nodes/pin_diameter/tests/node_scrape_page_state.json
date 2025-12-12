@@ -5,9 +5,9 @@
   "search_query": "\"Omron Electronics XG8T-0831 datasheet filetype:pdf site:digi-key.com OR site:omron.com\"",
   "retry_count": 0,
   "max_retries": 2,
-  "feedback": "No datasheet link found on page: https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai",
+  "feedback": "No datasheet link found on page: https://components.omron.com/kr-en/products/connectors/XG8?utm_source=openai",
   "candidate_page_urls": [
-    "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai"
+    "https://components.omron.com/kr-en/products/connectors/XG8?utm_source=openai"
   ],
   "pin_diameter": null,
   "pdf_text": null,
@@ -16,23 +16,15 @@
     {
       "url": "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai",
       "title": "XJ8/XG8S/XG8T",
-      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for circuit connections. It features gold plating and is part of the XG8T series, which includes various models with different cont"
+      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for use with various Omron connectors. You can find its datasheet on Omron's official website:\n\nThe datasheet provides detailed inf"
     },
     {
-      "url": "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai",
-      "title": "XJ8/XG8S/XG8T",
-      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for circuit connections. It features gold plating and is part of the XG8T series, which includes various models with different cont"
-    },
-    {
-      "url": "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai",
-      "title": "XJ8/XG8S/XG8T",
-      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for circuit connections. It features gold plating and is part of the XG8T series, which includes various models with different cont"
-    },
-    {
-      "url": "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai",
-      "title": "XJ8/XG8S/XG8T",
-      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for circuit connections. It features gold plating and is part of the XG8T series, which includes various models with different cont"
+      "url": "https://components.omron.com/kr-en/products/connectors/XG8?utm_source=openai",
+      "title": "XG8 | Original Plugs | OMRON 오므론전자부품주식회사 - Korea",
+      "snippet": "The Omron Electronics XG8T-0831 is a double-row jumper plug designed for use with various Omron connectors. You can find its datasheet on Omron's official website:\n\nThe datasheet provides detailed inf"
     }
   ],
-  "candidate_pdf_urls": []
+  "candidate_pdf_urls": [
+    "https://omronfs.omron.com/en_US/ecb/products/pdf/en-xg8t.pdf?utm_source=openai"
+  ]
 }

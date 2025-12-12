@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 load_dotenv()
 
 from langchain_openai import ChatOpenAI
-from nodes.pin_diameter.extract_data_node import ExtractDataNode
+from backend.nodes.pin_diameter.pin_diameter_from_image_node import PinDiameterFromImageNode
 
 
 def main():
@@ -97,7 +97,7 @@ def main():
     print("🔬 Extracting pin diameter...")
     print("   Step 1: Analyzing images with GPT-4o vision...")
     
-    node = ExtractDataNode(llm_json, llm_vision)
+    node = PinDiameterFromImageNode(llm_json, llm_vision)
     output_state = node.execute(input_state)
     
     print()
