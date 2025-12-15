@@ -17,6 +17,7 @@ class StartNode:
             
         Returns:
             Initialized state
+            Creates search_query by combining manufacturer name and part number
         """
         logger.info(
             f"Starting node_start for component {state['manufacturer_name']} "

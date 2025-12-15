@@ -12,8 +12,8 @@ from pprint import pprint
 import os
 from dotenv import load_dotenv
 
-# Add parent directory to path
-sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+# Add Demo1 directory to path so we can import backend module
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
 # Load environment variables
 load_dotenv()
@@ -116,6 +116,7 @@ def main():
     print()
     
     pin_diameter = output_state.get('pin_diameter')
+    hole_diameter = output_state.get('hole_diameter')
     feedback = output_state.get('feedback')
     
     print("=" * 70)
@@ -124,6 +125,15 @@ def main():
     
     if pin_diameter:
         print(f"✅ Pin Diameter Extracted: {pin_diameter}")
+    else:
+        print("❌ Pin diameter not found")
+    
+    if hole_diameter:
+        print(f"✅ Hole Diameter Extracted: {hole_diameter}")
+    else:
+        print("❌ Hole diameter not found")
+    
+    if pin_diameter or hole_diameter:
         print(f"   Method: {feedback}")
         print()
         
@@ -135,7 +145,6 @@ def main():
         elif "regex" in feedback.lower():
             print("   🔍 Found via regex pattern matching")
     else:
-        print("❌ Pin diameter not found")
         if feedback:
             print(f"   Feedback: {feedback}")
         print()

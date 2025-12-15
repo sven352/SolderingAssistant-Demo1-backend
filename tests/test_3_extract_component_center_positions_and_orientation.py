@@ -84,10 +84,10 @@ def main():
         "project_dir": str(project_dir),
         "files": input_state['files'],
         "tht_components": input_state['tht_components'],
-        "positions": result
+        "component_center_positions": result
     }
     
-    output_file = Path(__file__).parent / "state_3_positions.json"
+    output_file = Path(__file__).parent / "state_3_component_center_positions_and_orientations.json"
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_state, f, indent=2, ensure_ascii=False)
     

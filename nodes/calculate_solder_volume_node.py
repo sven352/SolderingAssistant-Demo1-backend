@@ -33,7 +33,7 @@ class CalculateSolderVolumeNode(BaseNode):
         for match in matches:
             hole_area = 3.14159 * (match['hole_diameter'] / 2) ** 2
             pin_area = 3.14159 * (match['pin_diameter'] / 2) ** 2
-            volume = (hole_area - pin_area) * match['hole_depth']
+            volume = (hole_area - pin_area) * match['hole_layer_thickness']
             results.append({
                 'component_id': match['component_id'],
                 'hole_x': match['hole_x'],

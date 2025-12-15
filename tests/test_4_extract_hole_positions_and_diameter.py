@@ -1,8 +1,10 @@
 """
 Manual test for ExtractHolePositionsNode
 Tests the hole position extraction from drill positions file.
-Requires: state_5_diameters.json (from ExtractHoleDiametersNode)
-Creates: state_6_holes.json
+Requires: state_2_tht_components.json (from ExtractTHTComponentsNode)
+Creates: state_3_hole_diameters_and_positions.json
+Notes: Originally this node used the Pick and Place file to determine hole positions,
+       but it has been changed to use the drill positions file (.TXT) because it containse bot diameters and positions.
 """
 
 import sys
@@ -19,37 +21,36 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 load_dotenv()
 
 from langchain_openai import ChatOpenAI
-from nodes.extract_hole_positions_node import ExtractHolePositionsNode
+from nodes.extract_hole_diameters_and_positions_node import ExtractHolePositionsNode
 
 
 def main():
     print("="*70)
-    print("  Manual Test 6: ExtractHolePositionsNode")
+    print("  Manual Test 3: ExtractHolePositionsNode")
     print("="*70)
     print()
     
     # Load input state from previous node
-    input_file = Path(__file__).parent / "state_5_diameters.json"
+    input_file = Path(__file__).parent / "state_3_component_center_positions_and_orientations.json"
     if not input_file.exists():
         print(f"❌ Error: {input_file.name} not found!")
-        print("   Run test_5_extract_hole_diameters.py first to generate the state file.")
+        print("   Run test_3_extract_hole_diameters.py first to generate the state file.")
         return
     
     with open(input_file, 'r', encoding='utf-8') as f:
         input_state = json.load(f)
     
-    print("📥 Input State (from state_5_diameters.json):")
+    print("📥 Input State (from state_2_tht_components.json):")
     pprint(input_state, indent=2)
     print()
     
     project_dir = Path(input_state['project_dir'])
     drill_positions_file = input_state['files']['drill_positions']
-    diameters = input_state['diameters']
-    layer_thickness = input_state['layer_thickness']
+    # diameters = input_state['diameters']
     
-    if not drill_positions_file:
-        print("❌ No drill positions file identified!")
-        return
+    # if not drill_positions_file:
+    #     print("❌ No drill positions file identified!")
+    #     return
     
     # Initialize LLM
     print("🤖 Initializing LLM (gpt-4o-mini with JSON mode)...")
@@ -62,13 +63,11 @@ def main():
     
     # Create node and execute
     print(f"📍 Extracting hole positions from: {drill_positions_file}")
-    print(f"   Using layer thickness: {layer_thickness} mm")
     node = ExtractHolePositionsNode(
         project_dir=project_dir,
         llm_json=llm_json,
-        layer_thickness=layer_thickness
     )
-    result = node(drill_positions_file=drill_positions_file, diameters=diameters)
+    result = node(drill_positions_file=drill_positions_file)
     
     print()
     print("="*70)
@@ -82,7 +81,9 @@ def main():
             "x": hole.x,
             "y": hole.y,
             "diameter": hole.diameter,
-            "depth": hole.depth
+            "layer_thickness": hole.layer_thickness,
+            "tool_id": hole.tool_id,
+            "original_cord_value": hole.original_cord_value
         })
     pprint(holes_display, indent=2)
     print()
@@ -92,9 +93,14 @@ def main():
     print("📊 Summary")
     print("="*70)
     print(f"✅ Extracted {len(result)} holes")
-    print(f"   Sample (first 3):")
-    for i, hole in enumerate(result[:3], 1):
-        print(f"   {i}. X={hole.x}, Y={hole.y}, Diameter={hole.diameter}mm, Depth={hole.depth}mm")
+    
+    # Count tools used
+    tools_used = set(hole.tool_id for hole in result if hole.tool_id)
+    print(f"   Tools used: {', '.join(sorted(tools_used))}")
+    
+    print(f"   Sample (first 5):")
+    for i, hole in enumerate(result[:5], 1):
+        print(f"   {i}. Tool={hole.tool_id}, X={hole.x:.4f}mm, Y={hole.y:.4f}mm, Diameter={hole.diameter}mm, Layer Thickness={hole.layer_thickness}mm, Original={hole.original_cord_value}")
     print()
     
     # Save output state for next node
@@ -102,13 +108,11 @@ def main():
         "project_dir": str(project_dir),
         "files": input_state['files'],
         "tht_components": input_state['tht_components'],
-        "positions": input_state['positions'],
-        "layer_thickness": input_state['layer_thickness'],
-        "diameters": input_state['diameters'],
+        "component_center_positions": input_state['component_center_positions'],
         "holes": holes_display  # Save as dict for JSON serialization
     }
     
-    output_file = Path(__file__).parent / "state_6_holes.json"
+    output_file = Path(__file__).parent / "state_4_hole_positions_and_diameter.json"
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_state, f, indent=2, ensure_ascii=False)
     

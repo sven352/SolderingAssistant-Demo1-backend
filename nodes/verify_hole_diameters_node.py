@@ -16,7 +16,7 @@ from .base_node import BaseNode
 logger = logging.getLogger(__name__)
 
 
-class ExtractHoleDiametersNode(BaseNode):
+class VerifyHoleDiametersNode(BaseNode):
     """
     Extracts hole diameters from drill diameters file (.DRR)
     """

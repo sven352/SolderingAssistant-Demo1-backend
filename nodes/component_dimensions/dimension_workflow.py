@@ -1,4 +1,10 @@
-"""Workflow for extracting component dimensions."""
+"""Workflow for extracting component dimensions.
+
+This module wires together the nodes that search for candidate URLs, scrape
+their attributes, and infer final component dimensions. The workflow keeps a
+shared state dictionary that is passed through each step, enriching it with the
+data required for the next node.
+"""
 
 import logging
 from typing import Dict, Any, Optional
@@ -11,32 +17,32 @@ logger = logging.getLogger(__name__)
 
 
 class DimensionWorkflow:
-    """Orchestrates the component dimension extraction workflow."""
-    
+    """Coordinated pipeline to extract dimensions for a given component."""
+
     def __init__(self, llm: ChatOpenAI):
-        """Initialize the dimension workflow.
-        
-        Args:
-            llm: Language model for the workflow
-        """
+        """Initialize the workflow with the LLM-backed nodes."""
+
+        # Downstream nodes share the same LLM instance for consistent behavior
         self.llm = llm
         self.search_urls_node = SearchUrlsNode(llm)
         self.scrape_attributes_node = ScrapeAttributesNode(llm)
         self.infer_dimensions_node = InferDimensionsNode(llm)
     
     def execute(self, manufacturer: str, part_number: str) -> Dict[str, Any]:
-        """Execute the complete dimension extraction workflow.
-        
+        """Run the dimension extraction flow for a specific part.
+
         Args:
-            manufacturer: Component manufacturer name
-            part_number: Component part number
-            
+            manufacturer: Component manufacturer name.
+            part_number: Component part number or ID.
+
         Returns:
-            Dictionary with width and length information
+            A dictionary with width/length estimates, explanations, candidate
+            URLs, and any scraped attributes.
         """
+
         logger.info(f"Starting dimension workflow for {manufacturer} {part_number}")
         
-        # Initialize state
+
         state: Dict[str, Any] = {
             "manufacturer": manufacturer,
             "part_number": part_number,
@@ -46,7 +52,6 @@ class DimensionWorkflow:
             "dimensions": {}
         }
         
-        # Execute nodes in sequence
         state = self.search_urls_node.execute(state)
         
         if state.get("candidate_urls"):
@@ -55,7 +60,7 @@ class DimensionWorkflow:
             if state.get("attributes"):
                 state = self.infer_dimensions_node.execute(state)
         
-        # Return dimensions with defaults if not found
+
         dimensions = state.get("dimensions", {})
         return {
             "width": dimensions.get("width", "5.0mm"),  # Default value

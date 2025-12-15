@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 class ExtractComponentPositionsNode(BaseNode):
     """
-    Extracts component center positions from pick-and-place file
+    Extracts component center positions and rotation from pick-and-place file
     """
 
     def __init__(self, project_dir: Path, llm_json: ChatOpenAI):
@@ -46,13 +46,14 @@ class ExtractComponentPositionsNode(BaseNode):
 
     def execute(self, pick_place_file: str) -> Dict[str, Dict[str, float]]:
         """
-        Extract component positions from pick-and-place file
+        Extract component positions and rotation from pick-and-place file
 
         Args:
             pick_place_file: Name of the pick-and-place file
 
         Returns:
-            Dictionary mapping component IDs to their x, y positions
+            Dictionary mapping component IDs to their x, y positions and rotation angle
+            Format: {"component_id": {"x": float, "y": float, "rotation": float}}
         """
         try:
             pick_place_path = self.project_dir / pick_place_file
@@ -144,7 +145,7 @@ class ExtractComponentPositionsNode(BaseNode):
             schema = [
                 ResponseSchema(
                     name="positions",
-                    description="Object mapping component reference IDs to their x, y coordinates",
+                    description="Object mapping component reference IDs to their x, y coordinates and rotation angle",
                     type="object"
                 )
             ]
@@ -155,10 +156,14 @@ class ExtractComponentPositionsNode(BaseNode):
                 input_variables=["content"],
                 partial_variables={"format_instructions": format_instructions},
                 template="""
-                Analyze the following pick-and-place file content and extract component center positions (x, y).
-                The content may be a CSV or plain text with component designators and their x, y coordinates.
-                Look for columns or fields labeled 'Center-X(mm)' and 'Center-Y(mm)' for the coordinates.
-                Return a JSON object with a single key 'positions' mapping component reference IDs (from 'Designator' column) to their x, y coordinates.
+                Analyze the following pick-and-place file content and extract component center positions (x, y) and rotation angles.
+                The content may be a CSV or plain text with component designators, their x, y coordinates, and rotation angles.
+                Look for columns or fields labeled:
+                - 'Center-X(mm)' or 'X' for x-coordinate
+                - 'Center-Y(mm)' or 'Y' for y-coordinate
+                - 'Rotation' or 'Rot' or 'Angle' for rotation angle (in degrees)
+                Return a JSON object with a single key 'positions' mapping component reference IDs (from 'Designator' column) to their x, y coordinates and rotation.
+                Each component should have three values: x, y, and rotation.
                 Ensure the output is a valid JSON object matching this schema:
                 {format_instructions}
                 Content: {content}
@@ -167,7 +172,7 @@ class ExtractComponentPositionsNode(BaseNode):
             chain = prompt | self.llm_json | parser
             response = chain.invoke({"content": content})
             result = response["positions"]
-            logger.info("component_positions:\n%s", pformat(result))
+            logger.info("component_positions_and_rotation:\n%s", pformat(result))
 
             return result
         except Exception as e:

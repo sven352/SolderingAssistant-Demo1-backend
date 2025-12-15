@@ -1,0 +1,140 @@
+{
+  "project_dir": "C:\\Users\\was\\Documents\\SIPBB\\Flexi-THT\\2512_008_02_Pogo_Pin_v1.01",
+  "files": {
+    "bom": "2512_008_02_Pogo_Pin.xlsx",
+    "pick_and_place": "Pick Place for 2512_008_02_Pogo_Pin.csv",
+    "layer_stack": "Layer Stack for 2512_008_02_Pogo_Pin.xls",
+    "drill_diameters": "2512_008_02_Pogo_Pin.DRR",
+    "drill_positions": "2512_008_02_Pogo_Pin.TXT"
+  },
+  "tht_components": [
+    {
+      "ref_id": "J1",
+      "manufacturer_name": "Omron Electronics",
+      "manufacturer_part_number": "XG8T-0831"
+    }
+  ],
+  "component_center_positions": {
+    "J1": {
+      "x": 0.0,
+      "y": 0.0,
+      "rotation": 297.482
+    },
+    "R1": {
+      "x": -6.7466,
+      "y": -7.8312,
+      "rotation": 117.482
+    },
+    "U1": {
+      "x": -5.1359,
+      "y": -2.726,
+      "rotation": 117.482
+    }
+  },
+  "holes": [
+    {
+      "x": -3.7515,
+      "y": -5.3875,
+      "diameter": 0.7,
+      "layer_thickness": 1.588,
+      "tool_id": "T01",
+      "original_cord_value": "X-00037515Y-00053875"
+    },
+    {
+      "x": -4.6744,
+      "y": -3.6132,
+      "diameter": 0.7,
+      "layer_thickness": 1.588,
+      "tool_id": "T01",
+      "original_cord_value": "X-00046744Y-00036132"
+    },
+    {
+      "x": -5.5974,
+      "y": -1.8389,
+      "diameter": 0.7,
+      "layer_thickness": 1.588,
+      "tool_id": "T01",
+      "original_cord_value": "X-00055974Y-00018389"
+    },
+    {
+      "x": -6.5203,
+      "y": -0.0645,
+      "diameter": 0.7,
+      "layer_thickness": 1.588,
+      "tool_id": "T01",
+      "original_cord_value": "X-00065203Y-00000645"
+    },
+    {
+      "x": 0.6315,
+      "y": -3.9661,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X00006315Y-00039661"
+    },
+    {
+      "x": -0.5406,
+      "y": -1.7128,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X-00005406Y-00017128"
+    },
+    {
+      "x": -1.7128,
+      "y": 0.5406,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X-00017128Y00005406"
+    },
+    {
+      "x": -2.8849,
+      "y": 0.2794,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X-00028849Y0002794"
+    },
+    {
+      "x": 0.6315,
+      "y": 3.9661,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X-00006315Y00039661"
+    },
+    {
+      "x": 0.5406,
+      "y": 1.7128,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X00005406Y00017128"
+    },
+    {
+      "x": 1.7128,
+      "y": -0.5406,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X00017128Y-00005406"
+    },
+    {
+      "x": 2.8849,
+      "y": -0.2794,
+      "diameter": 1.1,
+      "layer_thickness": 1.588,
+      "tool_id": "T02",
+      "original_cord_value": "X00028849Y-0002794"
+    },
+    {
+      "x": -10.4588,
+      "y": -5.4946,
+      "diameter": 2.4,
+      "layer_thickness": 1.588,
+      "tool_id": "T03",
+      "original_cord_value": "X-00104588Y-00054946"
+    }
+  ]
+}

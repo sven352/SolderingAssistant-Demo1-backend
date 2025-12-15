@@ -1,8 +1,7 @@
 """
 Manual test for CalculateSolderVolumeNode
 Tests the solder volume calculation logic.
-Requires: state_7_matches.json (from MatchPinsToHolesNode)
-Creates: state_8_results.json (final output)
+
 """
 
 import sys
@@ -29,7 +28,7 @@ def main():
     print()
     
     # Load input state from previous node
-    input_file = Path(__file__).parent / "state_7_matches.json"
+    input_file = Path(__file__).parent / "state_8_matches.json"
     if not input_file.exists():
         print(f"❌ Error: {input_file.name} not found!")
         print("   Run test_7_match_pins_to_holes.py first to generate the state file.")
@@ -61,7 +60,7 @@ def main():
             x=hole_data['x'],
             y=hole_data['y'],
             diameter=hole_data['diameter'],
-            depth=hole_data['depth']
+            layer_thickness=hole_data['layer_thickness']
         )
         
         matches.append({
@@ -109,7 +108,7 @@ def main():
         "total_solder_volume": total_volume
     }
     
-    output_file = Path(__file__).parent / "state_8_results.json"
+    output_file = Path(__file__).parent / "state_9_results.json"
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_state, f, indent=2, ensure_ascii=False)
     

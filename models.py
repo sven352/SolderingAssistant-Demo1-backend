@@ -14,6 +14,7 @@ class THTComponent:
     width: float
     length: float
     pins: List[Dict[str, float]]
+    rotation: float = 0.0  # Rotation angle in degrees
 
 
 @dataclass
@@ -22,4 +23,6 @@ class Hole:
     x: float
     y: float
     diameter: float
-    depth: float
+    layer_thickness: float
+    tool_id: str = None  # Tool identifier (e.g., 'T01')
+    original_cord_value: str = None  # Original coordinate string (e.g., 'X-00037515Y-00053875')

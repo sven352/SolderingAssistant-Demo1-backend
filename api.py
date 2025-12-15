@@ -334,7 +334,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
                                   "diameters": len(diameters) if diameters else 0,
                                   "layer_thickness": layer_thickness})
             
-            from nodes.extract_hole_positions_node import ExtractHolePositionsNode
+            from backend.nodes.extract_hole_diameters_and_positions_node import ExtractHolePositionsNode
             
             def run_extract():
                 hole_positions_node = ExtractHolePositionsNode(

@@ -1,7 +1,8 @@
 """
 Manual test for ExtractLayerThicknessNode
 Tests the PCB layer thickness extraction.
-Requires: state_3_positions.json (from ExtractComponentPositionsNode)
+OLD: Requires: state_3_positions.json (from ExtractComponentPositionsNode) 
+NEW: Requires: state_3_hole_diameters_and_positions.json (from ExtractHolePositionsNode)
 Creates: state_4_layer_thickness.json
 """
 
@@ -29,16 +30,16 @@ def main():
     print()
     
     # Load input state from previous node
-    input_file = Path(__file__).parent / "state_3_positions.json"
+    input_file = Path(__file__).parent / "state_4_hole_positions_and_diameter.json"
     if not input_file.exists():
         print(f"❌ Error: {input_file.name} not found!")
-        print("   Run test_3_extract_positions.py first to generate the state file.")
+        print("   Run test_4_extract_hole_positions_and_diameter.py first to generate the state file.")
         return
     
     with open(input_file, 'r', encoding='utf-8') as f:
         input_state = json.load(f)
     
-    print("📥 Input State (from state_3_positions.json):")
+    print("📥 Input State (from state_3_hole_diameters_and_positions.json):")
     pprint(input_state, indent=2)
     print()
     
@@ -75,18 +76,29 @@ def main():
     print("📊 Summary")
     print("="*70)
     print(f"✅ Layer thickness: {result} mm")
+    print(f"   Updating {len(input_state.get('holes', []))} holes with layer_thickness value")
     print()
+    
+    # Update each hole with the layer_thickness value
+    updated_holes = []
+    for hole in input_state.get('holes', []):
+        hole_copy = hole.copy()
+        hole_copy['layer_thickness'] = result
+        # Remove the old 'depth' field if it exists
+        if 'depth' in hole_copy:
+            del hole_copy['depth']
+        updated_holes.append(hole_copy)
     
     # Save output state for next node
     output_state = {
         "project_dir": str(project_dir),
         "files": input_state['files'],
         "tht_components": input_state['tht_components'],
-        "positions": input_state['positions'],
-        "layer_thickness": result
+        "component_center_positions": input_state['component_center_positions'],
+        "holes": updated_holes
     }
     
-    output_file = Path(__file__).parent / "state_4_layer_thickness.json"
+    output_file = Path(__file__).parent / "state_5_layer_thickness.json"
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_state, f, indent=2, ensure_ascii=False)
     

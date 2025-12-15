@@ -7,8 +7,8 @@ from .identify_relevant_files_node import IdentifyRelevantFilesNode
 from .extract_tht_components_node import ExtractTHTComponentsNode
 from .extract_component_positions_node import ExtractComponentPositionsNode
 from .extract_layer_thickness_node import ExtractLayerThicknessNode
-from .extract_hole_diameters_node import ExtractHoleDiametersNode
-from .extract_hole_positions_node import ExtractHolePositionsNode
+from .verify_hole_diameters_node import VerifyHoleDiametersNode
+from .extract_hole_diameters_and_positions_node import ExtractHolePositionsNode
 
 from .pin_diameter import PinDiameterFromImageNode
 from .component_dimensions import DimensionWorkflow
@@ -22,11 +22,10 @@ __all__ = [
     'ExtractTHTComponentsNode',
     'ExtractComponentPositionsNode',
     'ExtractLayerThicknessNode',
-    'ExtractHoleDiametersNode',
+    'VerifyHoleDiametersNode',
     'ExtractHolePositionsNode',
     'PinDiameterFromImageNode',
     'DimensionWorkflow',
     'MatchPinsToHolesNode',
     'CalculateSolderVolumeNode',
-    
 ]

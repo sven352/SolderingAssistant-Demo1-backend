@@ -14,24 +14,21 @@
       "manufacturer_part_number": "XG8T-0831"
     }
   ],
-  "positions": {
+  "component_center_positions": {
     "J1": {
       "x": 0.0,
-      "y": 0.0
+      "y": 0.0,
+      "rotation": 297.482
     },
     "R1": {
       "x": -6.7466,
-      "y": -7.8312
+      "y": -7.8312,
+      "rotation": 117.482
     },
     "U1": {
       "x": -5.1359,
-      "y": -2.726
+      "y": -2.726,
+      "rotation": 117.482
     }
-  },
-  "layer_thickness": 1.588,
-  "diameters": {
-    "T1": 0.7,
-    "T2": 1.1,
-    "T3": 2.4
   }
 }

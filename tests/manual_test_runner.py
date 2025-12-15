@@ -112,10 +112,10 @@ def test_match_pins_node():
     ]
     
     holes = [
-        Hole(x=11.0, y=21.0, diameter=0.7, depth=1.6),
-        Hole(x=10.5, y=22.0, diameter=0.7, depth=1.6),
-        Hole(x=31.0, y=41.0, diameter=0.8, depth=1.6),
-        Hole(x=100.0, y=100.0, diameter=0.7, depth=1.6),  # Outside all components
+        Hole(x=11.0, y=21.0, diameter=0.7, layer_thickness=1.6),
+        Hole(x=10.5, y=22.0, diameter=0.7, layer_thickness=1.6),
+        Hole(x=31.0, y=41.0, diameter=0.8, layer_thickness=1.6),
+        Hole(x=100.0, y=100.0, diameter=0.7, layer_thickness=1.6),  # Outside all components
     ]
     
     node = MatchPinsToHolesNode(default_pin_factor=0.7)

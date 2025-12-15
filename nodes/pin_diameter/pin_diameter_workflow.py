@@ -17,25 +17,25 @@ logger = logging.getLogger(__name__)
 class PinDiameterWorkflow:
     """Orchestrates the pin diameter extraction workflow."""
     
-    def __init__(self, llm_json: ChatOpenAI, llm_vision: ChatOpenAI, pdf_images_dir: str = "./pdf_images"):
+    def __init__(self, llm: ChatOpenAI, llm_vision: ChatOpenAI, pdf_images_dir: str = "./pdf_images"):
         """Initialize the pin diameter workflow.
         
         Args:
-            llm_json: Language model for general tasks
+            llm: Language model for general tasks (NOT in JSON mode)
             llm_vision: Language model with vision capabilities
             pdf_images_dir: Directory to save extracted PDF images
         """
-        self.llm_json = llm_json
+        self.llm = llm
         self.llm_vision = llm_vision
         
         # Initialize nodes
         self.start_node = StartNode()
-        self.generate_query_node = GenerateQueryNode(llm_json)
-        self.web_search_node = WebSearchNode(llm_json)
+        self.generate_query_node = GenerateQueryNode(llm)
+        self.web_search_node = WebSearchNode(llm)
         self.analyze_links_node = AnalyzeLinksNode()
         self.scrape_page_node = ScrapePageNode()
-        self.scrape_pdf_node = ScrapePdfNode(llm_json, pdf_images_dir)
-        self.extract_data_node = PinDiameterFromImageNode(llm_json, llm_vision)
+        self.scrape_pdf_node = ScrapePdfNode(llm, pdf_images_dir)
+        self.extract_data_node = PinDiameterFromImageNode(llm, llm_vision)
     
     def execute(self, ref_id: str, manufacturer_name: str, manufacturer_part_number: str) -> Dict[str, Any]:
         """Execute the complete pin diameter extraction workflow.
@@ -46,7 +46,7 @@ class PinDiameterWorkflow:
             manufacturer_part_number: Component part number
             
         Returns:
-            Dictionary with pin diameter and metadata
+            Dictionary with complete state including all intermediate results
         """
         logger.info(f"Starting pin diameter workflow for {manufacturer_name} {manufacturer_part_number}")
         
@@ -60,52 +60,34 @@ class PinDiameterWorkflow:
             "candidate_pdf_urls": [],
             "candidate_page_urls": [],
             "final_pdf_url": None,
-            "retry_count": 0,
-            "max_retries": 2,
             "feedback": "",
             "pin_diameter": None,
+            "hole_diameter": None,
             "pdf_text": None,
             "pdf_images": []
         }
         
-        # Execute workflow
+        # Execute workflow in linear sequence
+        logger.info("Step 1: StartNode")
         state = self.start_node.execute(state)
         
-        while state["retry_count"] < state["max_retries"]:
-            # Generate query
-            state = self.generate_query_node.execute(state)
-            if state.get("final_pdf_url") is None and state["retry_count"] >= state["max_retries"]:
-                break
-            
-            # Search web
-            state = self.web_search_node.execute(state)
-            
-            # Analyze links
-            state = self.analyze_links_node.execute(state)
-            
-            # If we have candidate pages, scrape them
-            if state.get("candidate_page_urls"):
-                state = self.scrape_page_node.execute(state)
-            
-            # If we have candidate PDFs, process them
-            if state.get("candidate_pdf_urls"):
-                state = self.scrape_pdf_node.execute(state)
-                
-                # If we found a valid PDF, extract data
-                if state.get("final_pdf_url") and state.get("pdf_text"):
-                    state = self.extract_data_node.execute(state)
-                    
-                    # If we found pin diameter, we're done
-                    if state.get("pin_diameter"):
-                        break
-            
-            # If nothing found, increment retry
-            if not state.get("pin_diameter"):
-                state["retry_count"] += 1
+        logger.info("Step 2: GenerateQueryNode")
+        state = self.generate_query_node.execute(state)
         
-        # Return results with defaults if not found
-        return {
-            "pdf_url": state.get("final_pdf_url"),
-            "pin_diameter": state.get("pin_diameter", "0.5mm"),  # Default value
-            "feedback": state.get("feedback", "No datasheet found")
-        }
+        logger.info("Step 3: WebSearchNode")
+        state = self.web_search_node.execute(state)
+        
+        logger.info("Step 4: AnalyzeLinksNode")
+        state = self.analyze_links_node.execute(state)
+        
+        logger.info("Step 5: ScrapePageNode")
+        state = self.scrape_page_node.execute(state)
+        
+        logger.info("Step 6: ScrapePdfNode")
+        state = self.scrape_pdf_node.execute(state)
+        
+        logger.info("Step 7: PinDiameterFromImageNode")
+        state = self.extract_data_node.execute(state)
+        
+        # Return complete state
+        return state

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 load_dotenv()
 
 from langchain_openai import ChatOpenAI
-from nodes.extract_hole_diameters_node import ExtractHoleDiametersNode
+from backend.nodes.verify_hole_diameters_node import ExtractHoleDiametersNode
 
 
 def main():
@@ -29,7 +29,7 @@ def main():
     print()
     
     # Load input state from previous node
-    input_file = Path(__file__).parent / "state_4_layer_thickness.json"
+    input_file = Path(__file__).parent / "state_3_component_positions_and_orientations.json"
     if not input_file.exists():
         print(f"❌ Error: {input_file.name} not found!")
         print("   Run test_4_extract_layer_thickness.py first to generate the state file.")

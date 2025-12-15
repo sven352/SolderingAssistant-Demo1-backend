@@ -11,7 +11,13 @@ from langchain.output_parsers import StructuredOutputParser, ResponseSchema
 from langchain_openai import ChatOpenAI
 
 from .base_node import BaseNode
-from models import Hole
+try:
+    from models import Hole
+except ImportError:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from models import Hole
 
 
 logger = logging.getLogger(__name__)
@@ -19,22 +25,21 @@ logger = logging.getLogger(__name__)
 
 class ExtractHolePositionsNode(BaseNode):
     """
-    Extracts hole positions and combines with diameters from drill file (.TXT)
+    Extracts hole positions
     """
 
-    def __init__(self, project_dir: Path, llm_json: ChatOpenAI, layer_thickness: float):
+    def __init__(self, project_dir: Path, llm_json: ChatOpenAI): # ,layer_thickness: float)
         """
         Initialize the node
 
         Args:
             project_dir: Path to the project directory
             llm_json: LLM instance configured for JSON output
-            layer_thickness: PCB thickness in millimeters
         """
         super().__init__("ExtractHolePositions")
         self.project_dir = project_dir
         self.llm_json = llm_json
-        self.layer_thickness = layer_thickness
+
 
     def validate_path(self, path: Path, is_file: bool = False) -> None:
         """Validate if a path exists and is a directory or file"""
@@ -45,16 +50,15 @@ class ExtractHolePositionsNode(BaseNode):
         if not is_file and not path.is_dir():
             raise FileNotFoundError(f"Path is not a directory: {path}")
 
-    def execute(self, drill_positions_file: str, diameters: Dict[str, float]) -> List[Hole]:
+    def execute(self, drill_positions_file: str) -> List[Hole]:
         """
-        Extract hole positions and combine with diameters
+        Extract hole positions, tool IDs, and diameters from drill file
 
         Args:
             drill_positions_file: Name of the drill positions file
-            diameters: Dictionary mapping tool IDs to diameters
 
         Returns:
-            List of Hole objects
+            List of Hole objects with x, y, diameter, layer_thickness, and tool_id
         """
         try:
             drill_path = self.project_dir / drill_positions_file
@@ -79,8 +83,13 @@ class ExtractHolePositionsNode(BaseNode):
             # Define schema for JSON output
             schema = [
                 ResponseSchema(
+                    name="tools",
+                    description="Dictionary mapping tool IDs to diameters in mm (e.g., {'T01': 0.7, 'T02': 1.1})",
+                    type="object"
+                ),
+                ResponseSchema(
                     name="holes",
-                    description="List of objects with x, y, and tool_id properties",
+                    description="List of objects with x, y, tool_id, and original_cord_value properties",
                     type="array"
                 )
             ]
@@ -91,36 +100,60 @@ class ExtractHolePositionsNode(BaseNode):
                 input_variables=["content"],
                 partial_variables={"format_instructions": format_instructions},
                 template="""
-                Analyze the following drill file content in Excellon format and extract hole positions (x, y) and tool IDs.
+                Analyze the following drill file content in Excellon format and extract:
+                1. Tool definitions with their diameters
+                2. Hole positions with their associated tool IDs
+
+                Pay close attention to the correct decimal place for the position coordinates!!!
+                Pay close attetion to the correct signs for the position coordinates!!!
+
+        
+
                 The file contains:
-                - Tool definitions (e.g., 'T01C0.7' for tool T01 with diameter 0.7 mm).
-                - Hole coordinates (e.g., 'X-00037515Y-00053875T01' for x=-3.7515 mm, y=-5.3875 mm with tool T01).
-                - Units as 'METRIC' (millimeters) or 'INCH' (convert to mm using 1 inch = 25.4 mm).
-                - Coordinates in 4:4 format (e.g., 'X-00037515' = -3.7515 mm, divide by 10000).
-                Return a JSON object with a single key 'holes' containing a list of objects with 'x', 'y', and 'tool_id' (e.g., 'T01') properties.
-                Ensure the output is a valid JSON object matching this schema:
+                - Tool definitions (e.g., 'T01F00S00C0.7000' means tool T01 has diameter 0.7 mm)
+                - Tool selection lines (e.g., 'T01' means subsequent holes use tool T01)
+                - Hole coordinates (e.g., 'X-00037515Y-00053875' for x=-3.7515 mm, y=-5.3875 mm)
+                - Units: 'METRIC' (millimeters) or 'INCH' (convert to mm: 1 inch = 25.4 mm)
+                - Coordinate format: 4:4 (e.g., 'X-00037515' = -3.7515 mm, divide by 10000)
+                
+                Return a JSON object with:
+                1. 'tools': Dictionary mapping tool IDs to diameters (e.g., {{"T01": 0.7, "T02": 1.1}})
+                2. 'holes': List of objects with 'x', 'y', 'tool_id', and 'original_cord_value' properties
+                
+                Important: Track which tool is active and assign it to each hole coordinate.
+                For each hole, also include the 'original_cord_value' which is the original coordinate string from the file (e.g., 'X-00037515Y-00053875').
+                
+                Ensure the output matches this schema:
                 {format_instructions}
-                Output only the JSON object, with no additional text or explanations.
+                
+                Output only the JSON object, with no additional text.
+                
                 Content: {content}
                 """
             )
             chain = prompt | self.llm_json | parser
             response = chain.invoke({"content": content})
             logger.info("hole_positions_response:\n%s", pformat(response))
+            
+            tools = response["tools"]
             holes_data = response["holes"]
+            logger.info("tools:\n%s", pformat(tools))
             logger.info("holes_data:\n%s", pformat(holes_data))
 
-            # Combine positions with diameters
+            # Create Hole objects with tool_id and diameter
             holes = [
                 Hole(
                     x=float(h['x']),
                     y=float(h['y']),
-                    diameter=diameters.get(h['tool_id'], 0.7),  # Default to 0.7 mm if tool_id not found
-                    depth=self.layer_thickness
+                    diameter=float(tools.get(h['tool_id'], 0)) if h.get('tool_id') else None,
+                    tool_id=h.get('tool_id'),
+                    layer_thickness=None,  # layer_thickness/Hole Depth can be set later if needed
+                    original_cord_value=h.get('original_cord_value')
                 ) for h in holes_data
             ]
 
             logger.info(f"holes_list_length: {len(holes)}")
+            logger.info(f"tool_definitions: {len(tools)} tools extracted")
             return holes
         except Exception as e:
             logger.error(f"Error extracting hole positions: {e}")
