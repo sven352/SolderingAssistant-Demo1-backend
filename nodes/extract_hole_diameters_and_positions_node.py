@@ -40,6 +40,115 @@ class ExtractHolePositionsNode(BaseNode):
         self.project_dir = project_dir
         self.llm_json = llm_json
 
+    def parse_coordinate_from_string(self, original_cord_value: str) -> tuple[float, float]:
+        """
+        Parse x and y coordinates directly from the original coordinate string.
+        
+        Args:
+            original_cord_value: Original coordinate string (e.g., 'X-00037515Y-00053875')
+            
+        Returns:
+            Tuple of (x, y) in mm
+            
+        Raises:
+            ValueError: If the coordinate string cannot be parsed
+        """
+        try:
+            import re
+            
+            # Pattern to match X and Y coordinates with optional signs
+            # Format: X[+/-]nnnnnnnnY[+/-]nnnnnnnn
+            pattern = r'X([+-]?\d+)Y([+-]?\d+)'
+            match = re.search(pattern, original_cord_value.upper())
+            
+            if not match:
+                raise ValueError(f"Could not parse coordinate string: '{original_cord_value}'")
+            
+            x_str = match.group(1)
+            y_str = match.group(2)
+            
+            # Handle sign separately
+            x_sign = -1 if x_str.startswith('-') else 1
+            y_sign = -1 if y_str.startswith('-') else 1
+            
+            # Remove sign for digit manipulation
+            x_digits = x_str.lstrip('+-')
+            y_digits = y_str.lstrip('+-')
+            
+            # Pad to 8 digits by adding trailing zeros if needed (4:4 format)
+            # This handles cases like "0002794" -> "00027940" = 2.794 mm
+            x_digits_padded = x_digits.ljust(8, '0')
+            y_digits_padded = y_digits.ljust(8, '0')
+            
+            # Convert to integers then to mm (divide by 10000 for 4:4 format)
+            x = x_sign * int(x_digits_padded) / 10000.0
+            y = y_sign * int(y_digits_padded) / 10000.0
+            
+            return x, y
+            
+        except Exception as e:
+            raise ValueError(f"Error parsing coordinate string '{original_cord_value}': {e}")
+
+    def verify_coordinate_parsing(self, x: float, y: float, original_cord_value: str) -> bool:
+        """
+        Verify that the parsed x and y coordinates match the original coordinate string.
+        
+        Args:
+            x: Parsed x coordinate in mm
+            y: Parsed y coordinate in mm
+            original_cord_value: Original coordinate string (e.g., 'X-00037515Y-00053875')
+            
+        Returns:
+            True if coordinates match, False otherwise
+        """
+        try:
+            # Parse the coordinates using the same logic as parse_coordinate_from_string
+            import re
+            pattern = r'X([+-]?\d+)Y([+-]?\d+)'
+            match = re.search(pattern, original_cord_value.upper())
+            
+            if not match:
+                logger.error(f"Could not parse original coordinate string: '{original_cord_value}'")
+                return False
+            
+            x_str = match.group(1)
+            y_str = match.group(2)
+            
+            # Handle sign separately
+            x_sign = -1 if x_str.startswith('-') else 1
+            y_sign = -1 if y_str.startswith('-') else 1
+            
+            # Remove sign for digit manipulation
+            x_digits = x_str.lstrip('+-')
+            y_digits = y_str.lstrip('+-')
+            
+            # Pad to 8 digits by adding trailing zeros if needed (4:4 format)
+            x_digits_padded = x_digits.ljust(8, '0')
+            y_digits_padded = y_digits.ljust(8, '0')
+            
+            # Convert to expected integer values
+            x_expected_int = x_sign * int(x_digits_padded)
+            y_expected_int = y_sign * int(y_digits_padded)
+            
+            # Convert the parsed x and y back to the integer format
+            x_int = int(round(x * 10000))
+            y_int = int(round(y * 10000))
+            
+            # Compare the numeric values
+            if x_expected_int != x_int or y_expected_int != y_int:
+                logger.warning(
+                    f"Coordinate mismatch: original='{original_cord_value}' "
+                    f"expected (x_int={x_expected_int}, y_int={y_expected_int}) vs "
+                    f"parsed (x={x}, y={y}) -> (x_int={x_int}, y_int={y_int})"
+                )
+                return False
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"Error verifying coordinates for '{original_cord_value}': {e}")
+            return False
+
 
     def validate_path(self, path: Path, is_file: bool = False) -> None:
         """Validate if a path exists and is a directory or file"""
@@ -140,6 +249,77 @@ class ExtractHolePositionsNode(BaseNode):
             logger.info("tools:\n%s", pformat(tools))
             logger.info("holes_data:\n%s", pformat(holes_data))
 
+            # Verify coordinate parsing for each hole
+            verified_holes = []
+            corrected_holes = []
+            failed_holes = []
+            
+            for h in holes_data:
+                x = float(h['x'])
+                y = float(h['y'])
+                original_cord = h.get('original_cord_value', '')
+                
+                if not original_cord:
+                    # No original coordinate to verify against
+                    verified_holes.append(h)
+                elif self.verify_coordinate_parsing(x, y, original_cord):
+                    # Verification passed
+                    verified_holes.append(h)
+                else:
+                    # Verification failed - try to correct from original string
+                    try:
+                        corrected_x, corrected_y = self.parse_coordinate_from_string(original_cord)
+                        
+                        # Verify the corrected values
+                        if self.verify_coordinate_parsing(corrected_x, corrected_y, original_cord):
+                            # Update the hole data with corrected values
+                            h['x'] = corrected_x
+                            h['y'] = corrected_y
+                            verified_holes.append(h)
+                            corrected_holes.append({
+                                'original_cord': original_cord,
+                                'old_x': x,
+                                'old_y': y,
+                                'new_x': corrected_x,
+                                'new_y': corrected_y
+                            })
+                            logger.info(
+                                f"Corrected coordinates for '{original_cord}': "
+                                f"({x}, {y}) -> ({corrected_x}, {corrected_y})"
+                            )
+                        else:
+                            # Even correction failed
+                            failed_holes.append({
+                                'hole': h,
+                                'reason': 'Coordinate correction also failed verification'
+                            })
+                    except ValueError as e:
+                        failed_holes.append({
+                            'hole': h,
+                            'reason': f'Could not parse coordinate string: {e}'
+                        })
+            
+            # Log verification results
+            if corrected_holes:
+                logger.warning(f"Corrected {len(corrected_holes)} holes with parsing errors:")
+                for corrected in corrected_holes:
+                    logger.warning(
+                        f"  '{corrected['original_cord']}': "
+                        f"({corrected['old_x']}, {corrected['old_y']}) -> "
+                        f"({corrected['new_x']}, {corrected['new_y']})"
+                    )
+            
+            if failed_holes:
+                logger.error(f"Failed to verify {len(failed_holes)} holes:")
+                for failed in failed_holes:
+                    logger.error(f"  {failed['hole']} - {failed['reason']}")
+                raise ValueError(
+                    f"Coordinate parsing verification failed for {len(failed_holes)} holes. "
+                    f"Check logs for details."
+                )
+            
+            logger.info(f"Successfully verified {len(verified_holes)} holes ({len(corrected_holes)} corrected)")
+
             # Create Hole objects with tool_id and diameter
             holes = [
                 Hole(
@@ -149,7 +329,7 @@ class ExtractHolePositionsNode(BaseNode):
                     tool_id=h.get('tool_id'),
                     layer_thickness=None,  # layer_thickness/Hole Depth can be set later if needed
                     original_cord_value=h.get('original_cord_value')
-                ) for h in holes_data
+                ) for h in verified_holes
             ]
 
             logger.info(f"holes_list_length: {len(holes)}")
