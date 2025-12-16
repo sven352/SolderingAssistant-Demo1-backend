@@ -3,11 +3,7 @@
 import logging
 from typing import Dict, Any
 from langchain_openai import ChatOpenAI
-from .start_node import StartNode
-from .generate_query_node import GenerateQueryNode
-from .web_search_node import WebSearchNode
-from .analyze_links_node import AnalyzeLinksNode
-from .scrape_page_node import ScrapePageNode
+from .web_search_node_new import WebSearchNode
 from .scrape_pdf_node import ScrapePdfNode
 from .pin_diameter_from_image_node import PinDiameterFromImageNode
 
@@ -15,25 +11,21 @@ logger = logging.getLogger(__name__)
 
 
 class PinDiameterWorkflow:
-    """Orchestrates the pin diameter extraction workflow."""
+    """Orchestrates the simplified pin diameter extraction workflow."""
     
     def __init__(self, llm: ChatOpenAI, llm_vision: ChatOpenAI, pdf_images_dir: str = "./pdf_images"):
         """Initialize the pin diameter workflow.
         
         Args:
-            llm: Language model for general tasks (NOT in JSON mode)
+            llm: Language model for general tasks
             llm_vision: Language model with vision capabilities
             pdf_images_dir: Directory to save extracted PDF images
         """
         self.llm = llm
         self.llm_vision = llm_vision
         
-        # Initialize nodes
-        self.start_node = StartNode()
-        self.generate_query_node = GenerateQueryNode(llm)
+        # Initialize nodes (simplified workflow)
         self.web_search_node = WebSearchNode(llm)
-        self.analyze_links_node = AnalyzeLinksNode()
-        self.scrape_page_node = ScrapePageNode()
         self.scrape_pdf_node = ScrapePdfNode(llm, pdf_images_dir)
         self.extract_data_node = PinDiameterFromImageNode(llm, llm_vision)
     
@@ -55,6 +47,8 @@ class PinDiameterWorkflow:
             "ref_id": ref_id,
             "manufacturer_name": manufacturer_name,
             "manufacturer_part_number": manufacturer_part_number,
+            "retry_count": 0,
+            "max_retries": 2,
             "search_query": "",
             "search_results": [],
             "candidate_pdf_urls": [],
@@ -67,26 +61,20 @@ class PinDiameterWorkflow:
             "pdf_images": []
         }
         
-        # Execute workflow in linear sequence
-        logger.info("Step 1: StartNode")
-        state = self.start_node.execute(state)
-        
-        logger.info("Step 2: GenerateQueryNode")
-        state = self.generate_query_node.execute(state)
-        
-        logger.info("Step 3: WebSearchNode")
+        # Execute simplified workflow (only 3 nodes!)
+        logger.info("Step 1: WebSearchNode - Find PDF datasheets")
         state = self.web_search_node.execute(state)
         
-        logger.info("Step 4: AnalyzeLinksNode")
-        state = self.analyze_links_node.execute(state)
-        
-        logger.info("Step 5: ScrapePageNode")
-        state = self.scrape_page_node.execute(state)
-        
-        logger.info("Step 6: ScrapePdfNode")
+        logger.info("Step 2: ScrapePdfNode - Download and extract PDF content")
         state = self.scrape_pdf_node.execute(state)
         
-        logger.info("Step 7: PinDiameterFromImageNode")
+        # Retry if needed
+        if not state.get('pdf_text') and state['retry_count'] < state['max_retries']:
+            logger.info(f"Retrying search (attempt {state['retry_count'] + 1}/{state['max_retries']})")
+            state = self.web_search_node.execute(state)
+            state = self.scrape_pdf_node.execute(state)
+        
+        logger.info("Step 3: PinDiameterFromImageNode - Extract pin diameter")
         state = self.extract_data_node.execute(state)
         
         # Return complete state

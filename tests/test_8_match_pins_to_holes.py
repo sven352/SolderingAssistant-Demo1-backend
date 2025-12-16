@@ -81,7 +81,7 @@ def main():
     positions = input_state.get("component_center_positions", {})
 
     # Dimensions (still useful for gating radius)
-    dim_results = input_state.get("component_wdith_and_length_results", {})
+    dim_results = input_state.get("component_width_and_length_results", {})
     width = _parse_float_mm(dim_results.get("width"), 5.0) or 5.0
     length = _parse_float_mm(dim_results.get("length"), 5.0) or 5.0
 
@@ -214,7 +214,7 @@ def main():
         "tht_components": input_state["tht_components"],
         "holes": input_state.get("holes", []),
         "component_center_positions": input_state["component_center_positions"],
-        "component_wdith_and_length_results": input_state.get("component_wdith_and_length_results", {}),
+        "component_width_and_length_results": input_state.get("component_width_and_length_results", {}),
         "pin_diameter_results": input_state.get("pin_diameter_results", []),
         "matches": result,
     }

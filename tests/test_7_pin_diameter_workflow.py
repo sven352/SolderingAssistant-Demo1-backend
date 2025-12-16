@@ -57,11 +57,11 @@ def main():
     print("   - GPT-4o-mini for general tasks (NO JSON mode)")
     print("   - GPT-4o for vision analysis")
     llm = ChatOpenAI(
-        model_name="gpt-4o-mini",
+        model="gpt-4o-mini",
         temperature=0
     )
     llm_vision = ChatOpenAI(
-        model_name="gpt-4o",
+        model="gpt-4o",
         temperature=0
     )
     print()
@@ -182,7 +182,7 @@ def main():
         "tht_components": input_state['tht_components'],
         "holes": input_state.get('holes', []),  # Inherit holes information
         "component_center_positions": input_state['component_center_positions'],
-        "component_wdith_and_length_results": input_state.get('component_wdith_and_length_results', []),
+        "component_width_and_length_results": input_state.get('component_width_and_length_results', []),
         "pin_diameter_results": component_results
     }
     

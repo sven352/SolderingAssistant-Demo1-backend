@@ -69,15 +69,13 @@ def main():
     
     try:
         # Execute workflow
-        print("🚀 Starting workflow...")
-        print("   This will execute all nodes in sequence:")
-        print("   1. StartNode")
-        print("   2. GenerateQueryNode")
-        print("   3. WebSearchNode")
-        print("   4. AnalyzeLinksNode")
-        print("   5. ScrapePageNode")
-        print("   6. ScrapePdfNode")
-        print("   7. PinDiameterFromImageNode")
+        print("🚀 Starting simplified workflow...")
+        print("   This will execute 3 nodes in sequence:")
+        print("   1. WebSearchNode - Find PDF datasheets")
+        print("   2. ScrapePdfNode - Download and extract PDF content")
+        print("   3. PinDiameterFromImageNode - Extract pin diameter from images")
+        print("   (Automatic retry if needed)")
+        print()
         print()
         
         result = workflow.execute(

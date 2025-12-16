@@ -6,6 +6,7 @@ Requires: node_analyze_links_state.json (from AnalyzeLinksNode)
 
 import sys
 import json
+import os
 from pathlib import Path
 from pprint import pprint
 
@@ -13,13 +14,24 @@ from pprint import pprint
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
 from nodes.pin_diameter.scrape_page_node import ScrapePageNode
+from langchain_openai import ChatOpenAI
 
 
 def main():
     print("=" * 70)
-    print("  Manual Test: ScrapePageNode")
+    print("  Manual Test: ScrapePageNode (with LLM)")
     print("=" * 70)
     print()
+    
+    # Initialize LLM
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        print("⚠️  Warning: OPENAI_API_KEY not found, running without LLM analysis")
+        llm = None
+    else:
+        llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        print("✓ LLM initialized for intelligent page analysis")
+        print()
     
     # Load input state from previous node
     input_file = Path(__file__).parent / "node_analyze_links_state.json"
@@ -50,8 +62,11 @@ def main():
     # Create node and execute
     if page_urls:
         print("🕷️  Scraping pages for PDF links...")
+        if llm:
+            print("   Using LLM-powered intelligent analysis...")
         print("   (This may take a few seconds per page)")
-        node = ScrapePageNode()
+        print()
+        node = ScrapePageNode(llm=llm)
         output_state = node.execute(input_state)
     else:
         output_state = input_state

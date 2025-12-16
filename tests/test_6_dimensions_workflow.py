@@ -120,7 +120,7 @@ def main():
         "tht_components": input_state['tht_components'],
         "component_center_positions": input_state['component_center_positions'],
         "holes": input_state.get('holes', []),  # Inherit holes information
-        "component_wdith_and_length_results": result,
+        "component_width_and_length_results": result,
         # "pin_diameter_results": input_state.get('pin_diameter_results', []),  # Inherit pin diameter results
     }
     
