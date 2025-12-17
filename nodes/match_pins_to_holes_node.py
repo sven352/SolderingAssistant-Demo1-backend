@@ -1,469 +1,365 @@
 """
-Node for matching THT pins to PCB holes using a robust pattern-based algorithm.
+Node for matching PCB holes to THT components by rectangle containment.
 
-Key properties:
-- Does NOT rely on width/length axis interpretation.
-- Uses local gating (radius) around component center to avoid stealing holes from neighbors.
-- Uses pin pattern (pin_count + pitch) and refines rotation slightly around PnP rotation.
-- Uses Hungarian assignment (pure Python) to enforce 1:1 mapping pin -> hole.
+This implements the SAME geometric logic as the React Viewer:
+- Component is drawn as a rectangle centered at (center_x, center_y)
+- Rectangle dimensions come from component_width_and_length_results (with fallbacks)
+- Rectangle rotation uses (rotation - 90) degrees by default (matches the Viewer)
+
+A hole is considered "matched" to a component if the hole center lies within the
+component rectangle (optionally with a small padding margin).
 """
 
 from __future__ import annotations
 
-from typing import List, Dict, Tuple, Optional
 import logging
 import math
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 from .base_node import BaseNode
-
-try:
-    from models import THTComponent, Hole
-except ImportError:
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    from models import THTComponent, Hole
 
 logger = logging.getLogger(__name__)
 
 
 class MatchPinsToHolesNode(BaseNode):
     """
-    Matches component pins to PCB holes based on pin-pattern fitting + optimal assignment.
+    Matches holes to THT components by checking which holes lie within the component rectangle.
+    Output rows are "hole-level matches" (one match per hole) suitable for solder volume calculation.
     """
 
     def __init__(
         self,
-        default_pin_factor: float = 0.7,
-        gate_margin_mm: float = 2.0,
-        rotation_sweep_deg: float = 15.0,
-        rotation_step_deg: float = 1.0,
-        base_tol_mm: float = 0.45,
-        tol_pitch_factor: float = 0.25,
-        max_cost_mm: float = 3.0,
+        rotation_offset_deg: float = -90.0,   # <-- matches your Konva viewer: rotation={pos.rotation - 90}
+        padding_mm: float = 0.0,             # expand rectangle half-extents by this margin
+        assign_strategy: str = "nearest_center",  # if a hole lies in multiple rectangles
+        default_width_mm: float = 5.0,
+        default_length_mm: float = 10.0,
+        default_pin_diameter_mm: float = 0.5,
+        fallback_pin_factor: float = 0.7,    # if pin diameter unknown: pin = hole_diameter * factor
     ):
-        """
-        Args:
-            default_pin_factor: if pin diameter missing, use hole_diameter * factor
-            gate_margin_mm: extra radius margin for local gating around component center
-            rotation_sweep_deg: +/- sweep around provided component.rotation
-            rotation_step_deg: step size for rotation sweep
-            base_tol_mm: base matching tolerance in mm
-            tol_pitch_factor: additional tolerance proportional to pitch (min pitch * factor)
-            max_cost_mm: distances larger than this are treated as "too far" in assignment
-        """
         super().__init__("MatchPinsToHoles")
-        self.default_pin_factor = default_pin_factor
-        self.gate_margin_mm = gate_margin_mm
-        self.rotation_sweep_deg = rotation_sweep_deg
-        self.rotation_step_deg = rotation_step_deg
-        self.base_tol_mm = base_tol_mm
-        self.tol_pitch_factor = tol_pitch_factor
-        self.max_cost_mm = max_cost_mm
 
-    # -----------------------------
-    # Geometry helpers
-    # -----------------------------
+        self.rotation_offset_deg = float(rotation_offset_deg)
+        self.padding_mm = float(padding_mm)
+        self.assign_strategy = str(assign_strategy)
+
+        self.default_width_mm = float(default_width_mm)
+        self.default_length_mm = float(default_length_mm)
+        self.default_pin_diameter_mm = float(default_pin_diameter_mm)
+        self.fallback_pin_factor = float(fallback_pin_factor)
+
+    # ---------------------------
+    # Logging overrides (avoid massive logs)
+    # ---------------------------
+    def log_input(self, **kwargs) -> None:
+        tht_components = kwargs.get("tht_components", []) or []
+        holes = kwargs.get("holes", []) or []
+        logger.info(f"[{self.node_name}] INPUT (summary):")
+        logger.info(f"  tht_components: {len(tht_components)}")
+        logger.info(f"  holes: {len(holes)}")
+        logger.info(f"  rotation_offset_deg: {self.rotation_offset_deg}")
+        logger.info(f"  padding_mm: {self.padding_mm}")
+        logger.info(f"  assign_strategy: {self.assign_strategy}")
+
+        # show available keys but not full blobs
+        for k in ["component_center_positions", "component_width_and_length_results", "pin_diameter_results"]:
+            if k in kwargs:
+                v = kwargs.get(k)
+                logger.info(f"  {k}: <{type(v).__name__}>")
+
+    def log_output(self, output: Any) -> None:
+        if isinstance(output, list):
+            logger.info(f"[{self.node_name}] OUTPUT: matches={len(output)}")
+        else:
+            logger.info(f"[{self.node_name}] OUTPUT: <{type(output).__name__}>")
+        logger.info(f"[{self.node_name}] COMPLETED")
+        logger.info("========================================")
+
+    # ---------------------------
+    # Parsing helpers
+    # ---------------------------
+    @staticmethod
+    def _parse_first_float(value: Any) -> Optional[float]:
+        """
+        Parse a float from:
+          - float/int
+          - strings like "0.635 mm", "5.08mm", "9.80"
+        Returns None if not parseable.
+        """
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if not isinstance(value, str):
+            return None
+        m = re.search(r"[-+]?\d+(?:\.\d+)?", value.replace(",", "."))
+        if not m:
+            return None
+        try:
+            return float(m.group(0))
+        except ValueError:
+            return None
+
+    def _extract_global_dims_mm(self, component_width_and_length_results: Any) -> Tuple[float, float]:
+        """
+        Your state JSON can store dims in multiple shapes.
+        Viewer expects:
+          component_width_and_length_results: {width: "...", length: "..."}
+        But your saved state shows:
+          component_width_and_length_results: { ..., dimensions: {width: "...", length: "..."} }
+
+        This tries both (plus fallbacks).
+        """
+        w = None
+        l = None
+
+        if isinstance(component_width_and_length_results, dict):
+            # Preferred: direct
+            w = self._parse_first_float(component_width_and_length_results.get("width"))
+            l = self._parse_first_float(component_width_and_length_results.get("length"))
+
+            # Common in your state: nested "dimensions"
+            if (w is None or l is None) and isinstance(component_width_and_length_results.get("dimensions"), dict):
+                dims = component_width_and_length_results["dimensions"]
+                w = w if w is not None else self._parse_first_float(dims.get("width"))
+                l = l if l is not None else self._parse_first_float(dims.get("length"))
+
+        # Fallback defaults
+        width_mm = float(w) if w is not None else self.default_width_mm
+        length_mm = float(l) if l is not None else self.default_length_mm
+
+        # Match Viewer behavior: ensure longer dimension is height (length)
+        if width_mm > length_mm:
+            width_mm, length_mm = length_mm, width_mm
+
+        return width_mm, length_mm
+
     @staticmethod
     def _rotate_xy(x: float, y: float, angle_deg: float) -> Tuple[float, float]:
-        """Rotate point (x,y) around origin by angle_deg."""
+        """Rotate (x,y) about origin by angle_deg."""
         a = math.radians(angle_deg)
         ca, sa = math.cos(a), math.sin(a)
-        return (x * ca - y * sa, x * sa + y * ca)
+        return x * ca - y * sa, x * sa + y * ca
+
+    def _point_in_rotated_rect(
+        self,
+        px: float,
+        py: float,
+        cx: float,
+        cy: float,
+        width_mm: float,
+        length_mm: float,
+        rotation_deg: float,
+        padding_mm: float,
+    ) -> bool:
+        """
+        Check if point (px,py) lies within a rectangle centered at (cx,cy),
+        of size (width_mm x length_mm), rotated by rotation_deg around center.
+        """
+        dx = px - cx
+        dy = py - cy
+
+        # transform point into rectangle local coordinates (undo rotation)
+        lx, ly = self._rotate_xy(dx, dy, -rotation_deg)
+
+        half_w = 0.5 * width_mm + padding_mm
+        half_l = 0.5 * length_mm + padding_mm
+
+        return (abs(lx) <= half_w) and (abs(ly) <= half_l)
 
     @staticmethod
     def _dist(ax: float, ay: float, bx: float, by: float) -> float:
         return math.hypot(ax - bx, ay - by)
 
-    # -----------------------------
-    # Pin template generation
-    # -----------------------------
     @staticmethod
-    def _factor_pairs(n: int) -> List[Tuple[int, int]]:
-        """All (rows, cols) with rows*cols=n."""
-        pairs = []
-        for r in range(1, int(math.sqrt(n)) + 1):
-            if n % r == 0:
-                c = n // r
-                pairs.append((r, c))
-        # include swapped too
-        more = []
-        for r, c in pairs:
-            if r != c:
-                more.append((c, r))
-        pairs.extend(more)
-        # sort: prefer "compact" first (avoid crazy skinny by default)
-        pairs.sort(key=lambda rc: (abs(rc[0] - rc[1]), -max(rc[0], rc[1])))
-        return pairs
+    def _normalize_hole(h: Any) -> Dict[str, Any]:
+        """Accept dict-like hole or object-like hole, return dict with expected keys."""
+        if isinstance(h, dict):
+            return {
+                "x": float(h.get("x", 0.0)),
+                "y": float(h.get("y", 0.0)),
+                "diameter": float(h.get("diameter", 0.0)) if h.get("diameter") is not None else 0.0,
+                "layer_thickness": float(h.get("layer_thickness", 0.0)) if h.get("layer_thickness") is not None else 0.0,
+                "tool_id": h.get("tool_id"),
+                "original_cord_value": h.get("original_cord_value"),
+            }
 
-    @staticmethod
-    def _make_grid_points(rows: int, cols: int, pitch_x: float, pitch_y: float) -> List[Tuple[float, float]]:
-        """
-        Build local pin positions centered at (0,0).
-        cols go along +x, rows along +y.
-        """
-        pts = []
-        x0 = (cols - 1) / 2.0
-        y0 = (rows - 1) / 2.0
-        for r in range(rows):
-            for c in range(cols):
-                x = (c - x0) * pitch_x
-                y = (r - y0) * pitch_y
-                pts.append((x, y))
-        return pts
-
-    def _generate_templates(
-        self,
-        pin_count: int,
-        pitch_x: Optional[float],
-        pitch_y: Optional[float],
-    ) -> List[Dict]:
-        """
-        Returns list of templates:
-          { "rows": r, "cols": c, "points": [(x,y), ...] }
-        """
-        if pin_count <= 0:
-            return []
-
-        # If pitch unknown, we can't build a meaningful template.
-        # (You can extend this later by estimating pitch from holes.)
-        if not pitch_x or not pitch_y:
-            return []
-
-        templates = []
-        for rows, cols in self._factor_pairs(pin_count):
-            # Most THT connectors are 1xN or 2x(N/2) etc.
-            # We won't hard filter; scoring will reject nonsense.
-            pts = self._make_grid_points(rows, cols, pitch_x, pitch_y)
-            templates.append({"rows": rows, "cols": cols, "points": pts})
-        return templates
-
-    # -----------------------------
-    # Hungarian assignment (pure Python)
-    # -----------------------------
-    @staticmethod
-    def _hungarian(cost: List[List[float]]) -> List[int]:
-        """
-        Hungarian algorithm for square cost matrix.
-        Returns assignment: row i -> col assignment[i]
-        Implementation: O(n^3), good for small/medium N (pins usually <= ~100).
-        """
-        n = len(cost)
-        u = [0.0] * (n + 1)
-        v = [0.0] * (n + 1)
-        p = [0] * (n + 1)
-        way = [0] * (n + 1)
-
-        for i in range(1, n + 1):
-            p[0] = i
-            j0 = 0
-            minv = [float("inf")] * (n + 1)
-            used = [False] * (n + 1)
-            while True:
-                used[j0] = True
-                i0 = p[j0]
-                delta = float("inf")
-                j1 = 0
-                for j in range(1, n + 1):
-                    if not used[j]:
-                        cur = cost[i0 - 1][j - 1] - u[i0] - v[j]
-                        if cur < minv[j]:
-                            minv[j] = cur
-                            way[j] = j0
-                        if minv[j] < delta:
-                            delta = minv[j]
-                            j1 = j
-                for j in range(0, n + 1):
-                    if used[j]:
-                        u[p[j]] += delta
-                        v[j] -= delta
-                    else:
-                        minv[j] -= delta
-                j0 = j1
-                if p[j0] == 0:
-                    break
-            while True:
-                j1 = way[j0]
-                p[j0] = p[j1]
-                j0 = j1
-                if j0 == 0:
-                    break
-
-        assignment = [-1] * n
-        for j in range(1, n + 1):
-            if p[j] != 0:
-                assignment[p[j] - 1] = j - 1
-        return assignment
-
-    # -----------------------------
-    # Core evaluation
-    # -----------------------------
-    def _gate_holes(self, component: THTComponent, holes: List[Hole], pitch_x: Optional[float], pitch_y: Optional[float]) -> List[Hole]:
-        """
-        Local gating to avoid capturing holes from neighboring components.
-        We use a circle around component center based on body diagonal + margin.
-        """
-        cx, cy = component.center_x, component.center_y
-        w = float(getattr(component, "width", 0.0) or 0.0)
-        l = float(getattr(component, "length", 0.0) or 0.0)
-
-        diag = math.hypot(w, l)
-        r = 0.5 * diag + self.gate_margin_mm
-
-        # Expand a bit if pitch exists (pins can extend beyond body bbox in some libs)
-        if pitch_x and pitch_y:
-            r += 2.0 * max(pitch_x, pitch_y)
-
-        gated = []
-        for h in holes:
-            if self._dist(h.x, h.y, cx, cy) <= r:
-                gated.append(h)
-
-        return gated
-
-    def _build_cost_matrix(
-        self,
-        pins_xy: List[Tuple[float, float]],
-        holes: List[Hole],
-        tol: float,
-    ) -> Tuple[List[List[float]], int, int]:
-        """
-        Build padded square cost matrix.
-        pins_xy: N pins
-        holes: M holes
-        tol: inlier tolerance (mm)
-        Returns: (cost_matrix, N, M)
-        """
-        N = len(pins_xy)
-        M = len(holes)
-        K = max(N, M)
-
-        BIG = 1e6
-        TOO_FAR = 1e5
-
-        cost = [[BIG] * K for _ in range(K)]
-
-        # pin->hole costs
-        for i in range(N):
-            px, py = pins_xy[i]
-            for j in range(M):
-                hx, hy = holes[j].x, holes[j].y
-                d = math.hypot(px - hx, py - hy)
-                # distances bigger than max_cost are discouraged heavily
-                if d > self.max_cost_mm:
-                    cost[i][j] = TOO_FAR
-                else:
-                    cost[i][j] = d
-
-        # dummy assignments:
-        # - for unmatched pins: allow assignment to dummy columns at cost ~ TOO_FAR
-        for i in range(N):
-            for j in range(M, K):
-                cost[i][j] = TOO_FAR
-
-        # - extra dummy rows (if M > N): fill with zeros to allow unused holes
-        for i in range(N, K):
-            for j in range(K):
-                cost[i][j] = 0.0
-
-        return cost, N, M
-
-    def _evaluate_candidate(
-        self,
-        component: THTComponent,
-        template_points: List[Tuple[float, float]],
-        holes: List[Hole],
-        rotation_deg: float,
-        tol: float,
-    ) -> Dict:
-        """
-        Evaluate one (template, rotation) candidate:
-        - Predict pin locations using component center + rotation
-        - Hungarian assignment for 1:1 mapping
-        - Score by coverage + RMS
-        """
-        cx, cy = component.center_x, component.center_y
-
-        # predicted pin positions in board coords
-        pins_xy = []
-        for (x, y) in template_points:
-            rx, ry = self._rotate_xy(x, y, rotation_deg)
-            pins_xy.append((rx + cx, ry + cy))
-
-        cost, N, M = self._build_cost_matrix(pins_xy, holes, tol)
-        assignment = self._hungarian(cost)  # row i -> col j
-
-        matches = []
-        dists = []
-        for pin_i in range(N):
-            col = assignment[pin_i]
-            if col is None or col < 0 or col >= M:
-                continue
-            hx, hy = holes[col].x, holes[col].y
-            px, py = pins_xy[pin_i]
-            d = math.hypot(px - hx, py - hy)
-            if d <= tol:
-                matches.append((pin_i, col, d, px, py))
-                dists.append(d)
-
-        coverage = len(matches) / float(N) if N else 0.0
-        rms = math.sqrt(sum(dd * dd for dd in dists) / len(dists)) if dists else float("inf")
-
-        # mild diameter-consistency penalty (helps distinguish mounting holes, mixed sets)
-        if matches:
-            dias = [holes[col].diameter for _, col, *_ in matches]
-            mean_d = sum(dias) / len(dias)
-            var_d = sum((d - mean_d) ** 2 for d in dias) / len(dias)
-            dia_std = math.sqrt(var_d)
-        else:
-            dia_std = 0.0
-
-        # Score: prioritize full coverage, then low RMS, then low diameter spread.
-        # Coverage dominates to avoid "slightly better RMS but missing pins".
-        score = (
-            10.0 * coverage
-            - 2.0 * (rms if math.isfinite(rms) else 1e3)
-            - 0.25 * dia_std
-        )
-
+        # object with attributes
         return {
-            "score": score,
-            "coverage": coverage,
-            "rms": rms,
-            "rotation_deg": rotation_deg,
-            "matches": matches,  # list of (pin_i, hole_j, dist, pin_x, pin_y)
+            "x": float(getattr(h, "x", 0.0)),
+            "y": float(getattr(h, "y", 0.0)),
+            "diameter": float(getattr(h, "diameter", 0.0) or 0.0),
+            "layer_thickness": float(getattr(h, "layer_thickness", 0.0) or 0.0),
+            "tool_id": getattr(h, "tool_id", None),
+            "original_cord_value": getattr(h, "original_cord_value", None),
         }
 
-    # -----------------------------
-    # Public execution
-    # -----------------------------
-    def execute(self, tht_components: List[THTComponent], holes: List[Hole]) -> List[Dict[str, float]]:
+    @staticmethod
+    def _normalize_component_ref_id(c: Any) -> Optional[str]:
+        if isinstance(c, dict):
+            return c.get("ref_id") or c.get("component_id")
+        return getattr(c, "ref_id", None) or getattr(c, "component_id", None)
+
+    def _pin_diameter_map(self, pin_diameter_results: Any) -> Dict[str, float]:
         """
-        Returns list of dictionaries containing match information.
-        Each returned row corresponds to a specific pin -> hole mapping (1:1).
-
-        Output fields:
-          - component_id
-          - pin_index
-          - pin_x, pin_y (predicted)
-          - hole_x, hole_y
-          - hole_diameter, hole_layer_thickness
-          - pin_diameter
-          - distance
-          - chosen_rotation_deg
-          - layout_rows, layout_cols
+        Build {ref_id: pin_diameter_mm} from state["pin_diameter_results"] if present.
         """
-        results: List[Dict[str, float]] = []
+        out: Dict[str, float] = {}
+        if not isinstance(pin_diameter_results, list):
+            return out
 
-        for component in tht_components:
-            # pin_count: prefer explicit, else len(pins)
-            pin_count = int(getattr(component, "pin_count", 0) or 0)
-            if pin_count <= 0:
-                pin_count = len(component.pins) if getattr(component, "pins", None) else 0
+        for row in pin_diameter_results:
+            if not isinstance(row, dict):
+                continue
+            ref_id = row.get("ref_id")
+            if not ref_id:
+                continue
+            pd = self._parse_first_float(row.get("pin_diameter"))
+            if pd is not None:
+                out[str(ref_id)] = float(pd)
+        return out
 
-            pitch_x = getattr(component, "pitch_x", None)
-            pitch_y = getattr(component, "pitch_y", None)
+    # ---------------------------
+    # Main execution
+    # ---------------------------
+    def execute(
+        self,
+        tht_components: List[Any],
+        holes: List[Any],
+        component_center_positions: Dict[str, Dict[str, float]],
+        component_width_and_length_results: Optional[Any] = None,
+        pin_diameter_results: Optional[Any] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Args:
+            tht_components: list of components (dicts or objects) with at least ref_id
+            holes: list of holes (dicts or objects) with x,y,diameter,layer_thickness
+            component_center_positions: {ref_id: {x,y,rotation}}
+            component_width_and_length_results: various shapes; used to get rectangle width/length
+            pin_diameter_results: list of dicts; used to get pin diameter per component
 
-            logger.info(
-                f"Processing {component.ref_id}: center=({component.center_x:.3f},{component.center_y:.3f}), "
-                f"rotation={component.rotation:.3f}°, pin_count={pin_count}, pitch=({pitch_x},{pitch_y})"
-            )
+        Returns:
+            List of match dicts, one per matched hole, with keys compatible with CalculateSolderVolumeNode:
+              - component_id
+              - hole_x, hole_y
+              - hole_diameter
+              - hole_layer_thickness
+              - pin_diameter
+        """
+        # Normalize holes
+        holes_norm = [self._normalize_hole(h) for h in (holes or [])]
 
-            # If we don't have a usable pin pattern, refuse loudly (better than wrong matches).
-            templates = self._generate_templates(pin_count, pitch_x, pitch_y)
-            if not templates:
-                logger.warning(
-                    f"Skipping {component.ref_id}: cannot build pin template "
-                    f"(pin_count={pin_count}, pitch_x={pitch_x}, pitch_y={pitch_y})."
-                )
+        # Global rectangle dims (same for all components unless you later add per-component dims)
+        rect_w_mm, rect_l_mm = self._extract_global_dims_mm(component_width_and_length_results)
+
+        # Pin diameter lookup per ref_id
+        pin_diam_by_ref = self._pin_diameter_map(pin_diameter_results)
+
+        # Prepare component rectangles
+        components_rects: List[Dict[str, Any]] = []
+        for c in (tht_components or []):
+            ref_id = self._normalize_component_ref_id(c)
+            if not ref_id:
                 continue
 
-            # Gate holes locally around component center
-            gated_holes = self._gate_holes(component, holes, pitch_x, pitch_y)
-            if len(gated_holes) < pin_count:
-                logger.warning(
-                    f"{component.ref_id}: gated_holes={len(gated_holes)} < pin_count={pin_count}. "
-                    f"May not be able to fully match."
-                )
-
-            # Tolerance based on pitch + base_tol
-            if pitch_x and pitch_y:
-                min_pitch = min(float(pitch_x), float(pitch_y))
-                tol = max(self.base_tol_mm, self.tol_pitch_factor * min_pitch)
-            else:
-                tol = self.base_tol_mm
-
-            # Evaluate candidates
-            best = None
-            best_meta = None
-
-            rot0 = float(getattr(component, "rotation", 0.0) or 0.0)
-            sweep = self.rotation_sweep_deg
-            step = self.rotation_step_deg
-
-            rot_candidates = []
-            k = int(round(sweep / step))
-            for i in range(-k, k + 1):
-                rot_candidates.append(rot0 + i * step)
-
-            for tpl in templates:
-                rows, cols = tpl["rows"], tpl["cols"]
-                pts = tpl["points"]
-
-                for rot in rot_candidates:
-                    cand = self._evaluate_candidate(component, pts, gated_holes, rot, tol)
-                    # Prefer higher coverage first, then higher score
-                    if best is None:
-                        best = cand
-                        best_meta = (rows, cols)
-                        continue
-
-                    # hard preference: higher coverage
-                    if cand["coverage"] > best["coverage"] + 1e-9:
-                        best = cand
-                        best_meta = (rows, cols)
-                    elif abs(cand["coverage"] - best["coverage"]) <= 1e-9 and cand["score"] > best["score"]:
-                        best = cand
-                        best_meta = (rows, cols)
-
-            if not best or best["coverage"] <= 0.0:
-                logger.warning(f"{component.ref_id}: no viable match found.")
+            pos = component_center_positions.get(ref_id)
+            if not isinstance(pos, dict):
+                logger.warning(f"{ref_id}: missing component_center_positions entry -> skipping")
                 continue
 
-            rows, cols = best_meta if best_meta else (None, None)
-            logger.info(
-                f"{component.ref_id}: chosen layout {rows}x{cols}, "
-                f"coverage={best['coverage']:.3f}, rms={best['rms']:.3f}mm, rot={best['rotation_deg']:.3f}°"
+            cx = float(pos.get("x", 0.0))
+            cy = float(pos.get("y", 0.0))
+            rot = float(pos.get("rotation", 0.0))
+            rot_viewer = rot + self.rotation_offset_deg  # viewer does: rotation - 90
+
+            components_rects.append(
+                {
+                    "ref_id": ref_id,
+                    "cx": cx,
+                    "cy": cy,
+                    "rotation_deg": rot_viewer,
+                    "width_mm": rect_w_mm,
+                    "length_mm": rect_l_mm,
+                }
             )
 
-            # Emit pin->hole matches
-            # Note: if your component.pins list has per-pin diameters, we use them.
-            for (pin_i, hole_j, dist, pin_x, pin_y) in best["matches"]:
-                hole = gated_holes[hole_j]
+        if not components_rects:
+            logger.warning("No component rectangles available to match against.")
+            return []
 
-                # pin diameter selection
-                if component.pins and pin_i < len(component.pins):
-                    pin_d = component.pins[pin_i].get("diameter", None)
+        # Match holes to rectangles
+        matches: List[Dict[str, Any]] = []
+
+        for idx, h in enumerate(holes_norm):
+            hx, hy = float(h["x"]), float(h["y"])
+
+            candidates: List[Dict[str, Any]] = []
+            for comp in components_rects:
+                inside = self._point_in_rotated_rect(
+                    px=hx,
+                    py=hy,
+                    cx=comp["cx"],
+                    cy=comp["cy"],
+                    width_mm=comp["width_mm"],
+                    length_mm=comp["length_mm"],
+                    rotation_deg=comp["rotation_deg"],
+                    padding_mm=self.padding_mm,
+                )
+                if inside:
+                    candidates.append(comp)
+
+            if not candidates:
+                continue
+
+            # If multiple rectangles contain it, choose one
+            chosen = candidates[0]
+            if len(candidates) > 1:
+                if self.assign_strategy == "nearest_center":
+                    chosen = min(
+                        candidates,
+                        key=lambda c: self._dist(hx, hy, float(c["cx"]), float(c["cy"]))
+                    )
                 else:
-                    pin_d = None
-                if pin_d is None:
-                    pin_d = hole.diameter * self.default_pin_factor
+                    # fallback: first
+                    chosen = candidates[0]
 
-                results.append({
-                    "component_id": component.ref_id,
-                    "pin_index": int(pin_i),
-                    "pin_x": float(pin_x),
-                    "pin_y": float(pin_y),
-                    "hole_x": float(hole.x),
-                    "hole_y": float(hole.y),
-                    "hole_diameter": float(hole.diameter),
-                    "hole_layer_thickness": float(hole.layer_thickness),
+            ref_id = chosen["ref_id"]
+
+            # Pin diameter selection
+            pin_d = pin_diam_by_ref.get(ref_id)
+            if pin_d is None:
+                # fallback: hole_diameter * factor, else default
+                try:
+                    pin_d = float(h["diameter"]) * self.fallback_pin_factor
+                except Exception:
+                    pin_d = self.default_pin_diameter_mm
+
+            matches.append(
+                {
+                    # required for your volume node
+                    "component_id": ref_id,
+                    "hole_x": float(hx),
+                    "hole_y": float(hy),
+                    "hole_diameter": float(h["diameter"]),
+                    "hole_layer_thickness": float(h["layer_thickness"]),
                     "pin_diameter": float(pin_d),
-                    "distance": float(dist),
-                    "chosen_rotation_deg": float(best["rotation_deg"]),
-                    "layout_rows": int(rows) if rows is not None else -1,
-                    "layout_cols": int(cols) if cols is not None else -1,
-                })
 
-        logger.info(f"Total pin->hole matches: {len(results)}")
-        return results
+                    # extra debug fields (helpful in JSON/inspection)
+                    "match_method": "rect_contains",
+                    "hole_index": int(idx),
+                    "tool_id": h.get("tool_id"),
+                    "original_cord_value": h.get("original_cord_value"),
+                    "component_center_x": float(chosen["cx"]),
+                    "component_center_y": float(chosen["cy"]),
+                    "component_rotation_deg_viewer": float(chosen["rotation_deg"]),
+                    "component_width_mm": float(chosen["width_mm"]),
+                    "component_length_mm": float(chosen["length_mm"]),
+                }
+            )
+
+        logger.info(
+            f"Matched {len(matches)}/{len(holes_norm)} holes "
+            f"to {len(components_rects)} THT component rectangle(s)."
+        )
+        return matches

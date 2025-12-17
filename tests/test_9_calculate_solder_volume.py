@@ -37,44 +37,24 @@ def main():
     with open(input_file, 'r', encoding='utf-8') as f:
         input_state = json.load(f)
     
-    print("📥 Input State (from state_7_matches.json):")
+    print("📥 Input State (from state_8_matches.json):")
     print(f"   Matches: {len(input_state['matches'])}")
+    if 'match_summary' in input_state:
+        summary = input_state['match_summary']
+        print(f"   Matched Holes: {summary.get('matched_holes', 'N/A')}")
+        print(f"   Match Method: {summary.get('match_method', 'N/A')}")
     print()
     
-    # Reconstruct match objects
-    matches = []
-    for match_data in input_state['matches']:
-        comp_data = match_data['component']
-        hole_data = match_data['hole']
-        
-        component = THTComponent(
-            ref_id=comp_data['ref_id'],
-            center_x=comp_data['center_x'],
-            center_y=comp_data['center_y'],
-            width=comp_data['width'],
-            length=comp_data['length'],
-            pins=[{'diameter': match_data['pin_diameter']}]
-        )
-        
-        hole = Hole(
-            x=hole_data['x'],
-            y=hole_data['y'],
-            diameter=hole_data['diameter'],
-            layer_thickness=hole_data['layer_thickness']
-        )
-        
-        matches.append({
-            'component': component,
-            'hole': hole,
-            'pin_diameter': match_data['pin_diameter']
-        })
+    # The new match structure is already flat, no need to reconstruct
+    matches = input_state['matches']
     
     print("🧮 Calculating solder volumes...")
+    print(f"   Processing {len(matches)} pin-hole matches")
     print()
     
     # Create node and execute
     node = CalculateSolderVolumeNode()
-    result = node(matches=matches)
+    result = node.execute(matches=matches)
     
     print()
     print("="*70)
@@ -87,17 +67,40 @@ def main():
     print("="*70)
     print("📊 Summary")
     print("="*70)
-    print(f"✅ Calculated solder volumes for {len(result)} components:")
+    print(f"✅ Calculated solder volumes for {len(result)} pin-hole matches:")
     for i, res in enumerate(result[:5], 1):  # Show first 5
-        print(f"   {i}. Component {res['ref_id']}:")
-        print(f"      Solder Volume: {res['solder_volume']:.3f} mm³")
-        print(f"      Pin Diameter: {res['pin_diameter']}, Hole Diameter: {res['hole_diameter']}")
+        print(f"   {i}. Component {res['component_id']} @ ({res['hole_x']:.3f}, {res['hole_y']:.3f}):")
+        print(f"      Solder Volume: {res['solder_volume_mm3']:.3f} mm³")
+        print(f"      Pin Ø: {res['pin_diameter']:.3f}mm, Hole Ø: {res['hole_diameter']:.3f}mm")
     if len(result) > 5:
-        print(f"   ... and {len(result) - 5} more components")
+        print(f"   ... and {len(result) - 5} more matches")
     print()
     
     # Calculate total
-    total_volume = sum(r['solder_volume'] for r in result)
+    total_volume = sum(r['solder_volume_mm3'] for r in result)
+    print(f"📊 Total solder volume: {total_volume:.3f} mm³")
+    print()
+    
+    # Save output
+    output_state = {
+        "project_dir": input_state.get("project_dir"),
+        "files": input_state.get("files"),
+        "tht_components": input_state.get("tht_components"),
+        "holes": input_state.get("holes"),
+        "component_center_positions": input_state.get("component_center_positions"),
+        "component_width_and_length_results": input_state.get("component_width_and_length_results"),
+        "pin_diameter_results": input_state.get("pin_diameter_results"),
+        "matches": input_state.get("matches"),
+        "match_summary": input_state.get("match_summary"),
+        "solder_volumes": result,
+        "total_solder_volume_mm3": total_volume
+    }
+    
+    output_file = Path(__file__).parent / "state_9_solder_volumes.json"
+    with open(output_file, 'w', encoding='utf-8') as f:
+        json.dump(output_state, f, indent=2, ensure_ascii=False)
+    
+    print(f"💾 Saved output state to: {output_file.name}")
     print(f"📦 Total Solder Volume: {total_volume:.3f} mm³")
     print()
     

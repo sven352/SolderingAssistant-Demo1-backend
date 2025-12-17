@@ -11,6 +11,7 @@ from .verify_hole_diameters_node import VerifyHoleDiametersNode
 from .extract_hole_diameters_and_positions_node import ExtractHolePositionsNode
 
 from .pin_diameter import PinDiameterFromImageNode
+from .component_dimensions import DimensionWorkflow
 
 from .match_pins_to_holes_node import MatchPinsToHolesNode
 from .calculate_solder_volume_node import CalculateSolderVolumeNode
@@ -24,6 +25,7 @@ __all__ = [
     'VerifyHoleDiametersNode',
     'ExtractHolePositionsNode',
     'PinDiameterFromImageNode',
+    'DimensionWorkflow',
     'MatchPinsToHolesNode',
     'CalculateSolderVolumeNode',
 ]
