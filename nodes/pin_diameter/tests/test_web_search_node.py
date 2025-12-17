@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 load_dotenv()
 
 from langchain_openai import ChatOpenAI
-from nodes.pin_diameter.web_search_node import WebSearchNode
+from backend.tests.archive.web_search_node import WebSearchNode
 
 
 def main():

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from pprint import pprint
 import os
+import logging
 from dotenv import load_dotenv
 
 # Add parent directory to path
@@ -17,17 +18,17 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 # Load environment variables
 load_dotenv()
 
-from langchain_openai import ChatOpenAI
 from nodes.component_dimensions.search_urls_node import SearchUrlsNode
 
 
 def main():
-    print("="*70)
+    logging.basicConfig(level=logging.INFO)
+
+    print("=" * 70)
     print("  Manual Test: SearchUrlsNode")
-    print("="*70)
+    print("=" * 70)
     print()
-    
-    # Input state
+
     input_state = {
         "manufacturer": "Omron Electronics",
         "part_number": "XG8T-0831",
@@ -36,49 +37,46 @@ def main():
         "attributes": {},
         "dimensions": {}
     }
-    
+
     print("📥 Input State:")
     pprint(input_state, indent=2)
     print()
-    
-    # Initialize LLM with web search capability
-    print("🤖 Initializing LLM (gpt-4o-mini with web search)...")
-    llm = ChatOpenAI(
-        model="gpt-4o-mini",
-        api_key=os.getenv("OPENAI_API_KEY"),
-        temperature=0
-    )
-    print()
-    
-    # Create node and execute
+
     print("🔍 Searching for component URLs...")
-    node = SearchUrlsNode(llm)
+
+    # IMPORTANT:
+    # - Do NOT pass a ChatOpenAI object here. That caused your 401 earlier because it got stringified as an API key.
+    # - The OpenAI SDK will also auto-read OPENAI_API_KEY from env if api_key=None.
+    node = SearchUrlsNode(
+        api_key=os.getenv("OPENAI_API_KEY"),
+        model="gpt-4o-mini",
+        enable_domain_filtering=False,  # gpt-4o-mini rejects `filters` -> keep False
+    )
+
     output_state = node.execute(input_state)
-    
+
     print()
-    print("="*70)
+    print("=" * 70)
     print("📤 Output State:")
-    print("="*70)
+    print("=" * 70)
     pprint(output_state, indent=2)
     print()
-    
-    # Summary
-    print("="*70)
+
+    print("=" * 70)
     print("📊 Summary")
-    print("="*70)
+    print("=" * 70)
     if output_state.get("candidate_urls"):
         print(f"✅ Found {len(output_state['candidate_urls'])} URLs:")
-        for idx, url in enumerate(output_state['candidate_urls'], 1):
+        for idx, url in enumerate(output_state["candidate_urls"], 1):
             print(f"   {idx}. {url}")
     else:
         print("❌ No URLs found")
     print()
-    
-    # Save output state for next node
+
     output_file = Path(__file__).parent / "node_search_urls_state.json"
-    with open(output_file, 'w', encoding='utf-8') as f:
+    with open(output_file, "w", encoding="utf-8") as f:
         json.dump(output_state, f, indent=2, ensure_ascii=False)
-    
+
     print(f"💾 Saved output state to: {output_file.name}")
     print()
 

@@ -1,72 +1,85 @@
-"""Workflow for extracting component dimensions.
-
-This module wires together the nodes that search for candidate URLs, scrape
-their attributes, and infer final component dimensions. The workflow keeps a
-shared state dictionary that is passed through each step, enriching it with the
-data required for the next node.
+"""
+Manual test for SearchUrlsNode
+Tests the URL search functionality for component information.
+Creates: node_search_urls_state.json
 """
 
+import sys
+import json
+from pathlib import Path
+from pprint import pprint
+import os
 import logging
-from typing import Dict, Any, Optional
-from langchain_openai import ChatOpenAI
-from .search_urls_node import SearchUrlsNode
-from .scrape_attributes_node import ScrapeAttributesNode
-from .infer_dimensions_node import InferDimensionsNode
+from dotenv import load_dotenv
 
-logger = logging.getLogger(__name__)
+# Add parent directory to path
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+
+# Load environment variables
+load_dotenv()
+
+from nodes.component_dimensions.search_urls_node import SearchUrlsNode
 
 
-class DimensionWorkflow:
-    """Coordinated pipeline to extract dimensions for a given component."""
+def main():
+    logging.basicConfig(level=logging.INFO)
 
-    def __init__(self, llm: ChatOpenAI):
-        """Initialize the workflow with the LLM-backed nodes."""
+    print("=" * 70)
+    print("  Manual Test: SearchUrlsNode")
+    print("=" * 70)
+    print()
 
-        # Downstream nodes share the same LLM instance for consistent behavior
-        self.llm = llm
-        self.search_urls_node = SearchUrlsNode(llm)
-        self.scrape_attributes_node = ScrapeAttributesNode(llm)
-        self.infer_dimensions_node = InferDimensionsNode(llm)
-    
-    def execute(self, manufacturer: str, part_number: str) -> Dict[str, Any]:
-        """Run the dimension extraction flow for a specific part.
+    input_state = {
+        "manufacturer": "Omron Electronics",
+        "part_number": "XG8T-0831",
+        "search_query": "",
+        "candidate_urls": [],
+        "attributes": {},
+        "dimensions": {}
+    }
 
-        Args:
-            manufacturer: Component manufacturer name.
-            part_number: Component part number or ID.
+    print("📥 Input State:")
+    pprint(input_state, indent=2)
+    print()
 
-        Returns:
-            A dictionary with width/length estimates, explanations, candidate
-            URLs, and any scraped attributes.
-        """
+    print("🔍 Searching for component URLs...")
 
-        logger.info(f"Starting dimension workflow for {manufacturer} {part_number}")
-        
+    # IMPORTANT:
+    # - Do NOT pass a ChatOpenAI object here. That caused your 401 earlier because it got stringified as an API key.
+    # - The OpenAI SDK will also auto-read OPENAI_API_KEY from env if api_key=None.
+    node = SearchUrlsNode(
+        api_key=os.getenv("OPENAI_API_KEY"),
+        model="gpt-4o-mini",
+        enable_domain_filtering=False,  # gpt-4o-mini rejects `filters` -> keep False
+    )
 
-        state: Dict[str, Any] = {
-            "manufacturer": manufacturer,
-            "part_number": part_number,
-            "search_query": "",
-            "candidate_urls": [],
-            "attributes": {},
-            "dimensions": {}
-        }
-        
-        state = self.search_urls_node.execute(state)
-        
-        if state.get("candidate_urls"):
-            state = self.scrape_attributes_node.execute(state)
-            
-            if state.get("attributes"):
-                state = self.infer_dimensions_node.execute(state)
-        
+    output_state = node.execute(input_state)
 
-        dimensions = state.get("dimensions", {})
-        return {
-            "width": dimensions.get("width", "5.0mm"),  # Default value
-            "length": dimensions.get("length", "5.0mm"),  # Default value
-            "width_explanation": dimensions.get("width_explanation", "Default value used"),
-            "length_explanation": dimensions.get("length_explanation", "Default value used"),
-            "candidate_urls": state.get("candidate_urls", []),
-            "attributes": state.get("attributes", {})
-        }
+    print()
+    print("=" * 70)
+    print("📤 Output State:")
+    print("=" * 70)
+    pprint(output_state, indent=2)
+    print()
+
+    print("=" * 70)
+    print("📊 Summary")
+    print("=" * 70)
+    if output_state.get("candidate_urls"):
+        print(f"✅ Found {len(output_state['candidate_urls'])} URLs:")
+        for idx, url in enumerate(output_state["candidate_urls"], 1):
+            print(f"   {idx}. {url}")
+    else:
+        print("❌ No URLs found")
+    print()
+
+    output_file = Path(__file__).parent / "node_search_urls_state.json"
+    with open(output_file, "w", encoding="utf-8") as f:
+        json.dump(output_state, f, indent=2, ensure_ascii=False)
+
+    print(f"💾 Saved output state to: {output_file.name}")
+    print()
+
+
+if __name__ == "__main__":
+    main()
