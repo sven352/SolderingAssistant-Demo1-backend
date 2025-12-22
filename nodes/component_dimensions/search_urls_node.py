@@ -11,25 +11,41 @@ from openai import BadRequestError  # openai>=1.x
 
 logger = logging.getLogger(__name__)
 
+# Prefer “real distributors” first (you can expand this list later)
 PREFERRED_HOST_HINTS = (
     "digikey.", "mouser.", "arrow.", "farnell.", "newark.",
     "rs-online.", "tme.", "distrelec.", "heilind.", "octopart."
 )
 
+# Default allowlist (local filtering). Add mouser.ch because you explicitly want it.
 DEFAULT_ALLOWED_DOMAINS = [
-    # IMPORTANT (per docs): omit http/https, subdomains are included automatically
-    # We'll only use this when the model supports `filters`.
+    # DigiKey
     "digikey.com",
+    "digikey.de",
+
+    # Mouser
     "mouser.com",
-    # "arrow.com",
-    # "farnell.com",
-    # "newark.com",
-    # "rs-online.com",
-    # "tme.eu",
-    # "distrelec.com",
-    # "heilind.com",
-    # "octopart.com",
+    "mouser.ch",
 ]
+
+# Query params we strip to avoid duplicates
+TRACKING_QUERY_KEYS = {
+    "srsltid", "gclid", "fbclid", "yclid", "mc_cid", "mc_eid"
+}
+TRACKING_PREFIXES = ("utm_",)
+
+# Pages we do NOT want to return even if they match the domain
+BAD_URL_SUBSTRINGS = (
+    "/supplier-centers/", "/supplier-center/",
+    "/suppliers/", "/supplier/",
+    "/search", "/results", "/category", "/categories",
+    "/help", "/support", "/community", "/forums",
+    "/models/",  # DigiKey CAD/EDA models page (not product detail)
+)
+
+# Product detail page “shape” hints per site
+DIGIKEY_DETAIL_PATH_HINT = "/products/detail/"
+MOUSER_DETAIL_PATH_HINT = "/productdetail/"
 
 
 def _is_pdf(url: str) -> bool:
@@ -37,38 +53,92 @@ def _is_pdf(url: str) -> bool:
     return u.endswith(".pdf") or ".pdf?" in u or ".pdf#" in u
 
 
+def _normalize_for_match(s: str) -> str:
+    """
+    Normalize strings so that 'XG8T-0831' matches 'xg8t0831' etc.
+    Keep only a-z0-9.
+    """
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+def _url_contains_mpn(url: str, mpn: str) -> bool:
+    """
+    True if the URL contains the MPN, ignoring hyphens and case.
+    """
+    if not url or not mpn:
+        return False
+    return _normalize_for_match(mpn) in _normalize_for_match(url)
+
+
+def _looks_like_product_detail(url: str) -> bool:
+    """
+    Hard filter: exclude obvious non-product pages, prefer known product detail patterns.
+    This is intentionally conservative.
+    """
+    if not url:
+        return False
+    u = url.lower()
+
+    # Exclude obvious junk pages
+    if any(bad in u for bad in BAD_URL_SUBSTRINGS):
+        return False
+
+    # If it's a PDF, allow it only as a last resort (handled by scoring)
+    if _is_pdf(u):
+        return True
+
+    host = urlparse(u).netloc.lower()
+    path = urlparse(u).path.lower()
+
+    # DigiKey product detail pages
+    if "digikey." in host:
+        return DIGIKEY_DETAIL_PATH_HINT in path
+
+    # Mouser product detail pages
+    if "mouser." in host:
+        return MOUSER_DETAIL_PATH_HINT in path
+
+    # Other sites: accept if not obviously non-product
+    return True
+
+
 def _score_url(url: str, mpn: str) -> int:
     """
     Higher is better.
-    Prefer distributor HTML product detail pages with specs tables.
+    Strongly prefer:
+    - exact mpn in URL
+    - distributor product detail paths
+    - preferred distributor hosts
+    - HTML over PDF
     """
+    if not url:
+        return -10_000
+
     u = url.lower()
+    host = urlparse(u).netloc
+    path = urlparse(u).path
+
     score = 0
 
-    if _is_pdf(u):
-        score -= 100
+    # Exact MPN match is the most important
+    if _url_contains_mpn(u, mpn):
+        score += 500
+    else:
+        score -= 1000  # should be filtered out anyway, but keep defensive
 
-    # Prefer URLs that actually contain the MPN
-    if mpn and mpn.lower() in u:
-        score += 40
-
-    host = urlparse(u).netloc
+    # Prefer known distributors
     if any(h in host for h in PREFERRED_HOST_HINTS):
-        score += 50
+        score += 150
 
-    # likely product detail patterns
-    if "/products/detail/" in u or "/productdetail/" in u:
-        score += 25
-    if "product" in u and ("detail" in u or "products" in u):
-        score += 10
+    # Prefer product detail path patterns
+    if DIGIKEY_DETAIL_PATH_HINT in path.lower():
+        score += 150
+    if MOUSER_DETAIL_PATH_HINT in path.lower():
+        score += 150
 
-    # datasheet keywords are usually less ideal than product pages
-    if "datasheet" in u:
-        score -= 10
-
-    # penalize obvious non-product pages
-    if any(x in u for x in ("/search", "/category", "/categories", "/results", "/help", "/support")):
-        score -= 5
+    # Penalize PDFs (HTML preferred)
+    if _is_pdf(u):
+        score -= 200
 
     return score
 
@@ -93,49 +163,47 @@ def _extract_urls_from_sources(resp: Any) -> List[str]:
 
     for item in output_items:
         item_type = _get(item, "type")
-        
+
         if item_type == "web_search_call":
             action = _get(item, "action", {}) or {}
             sources = _get(action, "sources", []) or []
-
             for src in sources:
                 url = _get(src, "url")
                 if url:
                     urls.append(url)
-        
+
         elif item_type == "message":
-            # Fallback: Extract URLs from message content (where the AI writes the results)
+            # Fallback: Extract URLs from message content (if model wrote them)
             content = _get(item, "content")
             if content:
                 content_str = str(content)
-                # Extract URLs using regex
                 url_pattern = r'https?://[^\s<>"{}|\\^`\[\]()]+[^\s<>"{}|\\^`\[\]().,;:\']'
-                found_urls = re.findall(url_pattern, content_str)
-                urls.extend(found_urls)
+                urls.extend(re.findall(url_pattern, content_str))
 
     # de-dupe, keep order
-    logger.info(f"Extracted {len(urls)} URLs from web search")
-    return list(dict.fromkeys(urls))
+    urls = list(dict.fromkeys(urls))
+    logger.info("Extracted %d URLs from web search", len(urls))
+    return urls
 
 
 def _strip_tracking(url: str) -> str:
     """
-    Remove common tracking params (utm_*) and fragments, so we don't keep duplicates like
-    ?utm_source=openai. Also keeps stable ordering when de-duping.
+    Remove tracking params (utm_*, srsltid, gclid, ...) and fragments.
     """
     try:
         p = urlparse(url)
-        if not p.query and not p.fragment:
-            return url
+        kept = []
+        for (k, v) in parse_qsl(p.query, keep_blank_values=True):
+            kl = k.lower()
+            if kl in TRACKING_QUERY_KEYS:
+                continue
+            if any(kl.startswith(pref) for pref in TRACKING_PREFIXES):
+                continue
+            kept.append((k, v))
 
-        kept = [(k, v) for (k, v) in parse_qsl(p.query, keep_blank_values=True)
-                if not k.lower().startswith("utm_")]
         new_q = urlencode(kept, doseq=True)
-
-        # drop fragment entirely
         return urlunparse((p.scheme, p.netloc, p.path, p.params, new_q, ""))
     except Exception:
-        # if anything goes wrong, just return original
         return url
 
 
@@ -147,8 +215,8 @@ def _is_domain_allowed(url: str, allowed_domains: List[str]) -> bool:
     try:
         host = urlparse(url).netloc.lower()
         for domain in allowed_domains:
-            # Check if host ends with the domain (supports subdomains)
-            if host == domain.lower() or host.endswith("." + domain.lower()):
+            d = domain.lower().strip()
+            if host == d or host.endswith("." + d):
                 return True
         return False
     except Exception:
@@ -158,34 +226,50 @@ def _is_domain_allowed(url: str, allowed_domains: List[str]) -> bool:
 class SearchUrlsNode:
     """
     Finds candidate product detail pages (HTML preferred) for a component.
-    Uses OpenAI Responses API + web_search tool and then harvests the returned sources list.
+    Uses OpenAI Responses API + web_search tool and harvests sources.
 
-    Key behavior:
-    - Ranks sources by distributor preference + URL patterns
-    - Enforces EXACT MPN match in URL when possible (prevents XG8T-0231 vs XG8T-0831 mixups)
-    - Falls back to best-ranked results if no exact matches were found
+    Key behavior (FIXED):
+    - Uses `site:` queries for DigiKey/Mouser to dramatically reduce garbage.
+    - Only returns URLs that match the exact MPN (ignoring hyphens/case).
+    - NEVER falls back to wrong part numbers.
+    - Optional: tool-level filters (if supported), plus local allowlist filtering.
     """
 
     def __init__(
         self,
         api_key: Optional[str] = None,
         model: str = "gpt-4o-mini",
-        enable_domain_filtering: bool = True,  # Enable by default to restrict to allowed domains
+
+        # Legacy name kept:
+        # True  -> try tool-level filters first (may be rejected by some models)
+        # False -> never pass `filters` to web_search
+        enable_domain_filtering: bool = False,
+
         allowed_domains: Optional[List[str]] = None,
+
+        # New: local filtering on extracted URLs (recommended True)
+        enforce_allowed_domains: bool = True,
+
+        # How many URLs to return
+        max_urls: int = 3,
     ):
-        # Explicitly read API key from environment if not provided
         if api_key is None:
             api_key = os.getenv("OPENAI_API_KEY")
             if not api_key:
                 logger.warning("No OPENAI_API_KEY found in environment!")
-        
+
         self.client = OpenAI(api_key=api_key)
         self.model = model
+
         self.enable_domain_filtering = enable_domain_filtering
+        self.enforce_allowed_domains = enforce_allowed_domains
         self.allowed_domains = allowed_domains or DEFAULT_ALLOWED_DOMAINS
+
+        self.max_urls = max_urls
 
     def _make_tools(self, with_filters: bool) -> List[dict]:
         if with_filters:
+            # NOTE: `filters` support depends on the model
             return [{
                 "type": "web_search",
                 "filters": {"allowed_domains": self.allowed_domains},
@@ -193,9 +277,6 @@ class SearchUrlsNode:
         return [{"type": "web_search"}]
 
     def _do_search(self, prompt: str, with_filters: bool) -> Any:
-        """
-        One Responses API call.
-        """
         return self.client.responses.create(
             model=self.model,
             tools=self._make_tools(with_filters=with_filters),
@@ -203,12 +284,51 @@ class SearchUrlsNode:
             input=prompt,
         )
 
-    def execute(self, state: Dict[str, Any]) -> Dict[str, Any]:
-        mfr = state.get("manufacturer", "").strip()
-        mpn = state.get("part_number", "").strip()
+    def _search_once(self, prompt: str) -> List[str]:
+        """
+        One search call with graceful fallback if `filters` are rejected.
+        """
+        if self.enable_domain_filtering:
+            try:
+                resp = self._do_search(prompt, with_filters=True)
+            except BadRequestError as e:
+                msg = str(e)
+                if "filters" in msg and ("not supported" in msg or "unsupported" in msg):
+                    logger.warning("Model rejected web_search filters; retrying without filters.")
+                    resp = self._do_search(prompt, with_filters=False)
+                else:
+                    raise
+        else:
+            resp = self._do_search(prompt, with_filters=False)
 
-        # Keep state fields consistent
-        state["search_query"] = f"{mfr} {mpn} product detail specifications"
+        urls = _extract_urls_from_sources(resp)
+        urls = [_strip_tracking(u) for u in urls]
+        urls = list(dict.fromkeys(urls))
+        return urls
+
+    def _build_prompt(self, manufacturer: str, mpn: str, query: str) -> str:
+        """
+        Strongly instruct the model to use the exact query.
+        """
+        return (
+            "Use the web_search tool.\n"
+            "You MUST use the following search query exactly (copy/paste):\n"
+            f"{query}\n\n"
+            "Goal:\n"
+            f"- Find the exact distributor PRODUCT DETAIL page URL for MPN: {mpn}\n"
+            f"- Manufacturer: {manufacturer}\n\n"
+            "Rules:\n"
+            "- Prefer DigiKey and Mouser product detail pages.\n"
+            "- Do NOT return supplier pages, category pages, search result pages, or CAD/model pages.\n"
+            "- The URL MUST contain the exact MPN (case-insensitive; hyphens may be ignored).\n"
+            "- Return sources normally.\n"
+        )
+
+    def execute(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        mfr = (state.get("manufacturer") or "").strip()
+        mpn = (state.get("part_number") or "").strip()
+
+        state["search_query"] = f"{mfr} {mpn} product detail URL"
         state["candidate_urls"] = []
         state["attributes"] = {}
         state["dimensions"] = {}
@@ -217,68 +337,78 @@ class SearchUrlsNode:
             logger.warning("No part_number provided; cannot search.")
             return state
 
-        # Steer search towards product pages + preferred distributors even if filters are unavailable.
-        # (You can broaden this again later; keeping it tight helps reduce near-matches.)
-        site_hint = "digikey.com OR mouser.com"
-        # Negative terms reduce leakage into similar part numbers (optional but helps).
-        query = f"\"{mpn}\" \"{mfr}\" ({site_hint})"
+        # ✅ IMPORTANT: use site: constraints (this is the main fix)
+        queries = [
+            # DigiKey (US/global)
+            f'site:digikey.com "{mpn}" "{DIGIKEY_DETAIL_PATH_HINT}"',
+            # DigiKey (DE)
+            f'site:digikey.de "{mpn}" "{DIGIKEY_DETAIL_PATH_HINT}"',
+            # Mouser (global)
+            f'site:mouser.com "{mpn}" "{MOUSER_DETAIL_PATH_HINT}"',
+            # Mouser (CH)
+            f'site:mouser.ch "{mpn}" "{MOUSER_DETAIL_PATH_HINT}"',
+            # Broader fallback (still tries to hint product detail)
+            f'"{mpn}" (digikey OR mouser) (productdetail OR "{DIGIKEY_DETAIL_PATH_HINT}")',
+        ]
 
-        prompt = (
-            f"Find product detail pages for the electronic component:\n"
-            f"- Manufacturer: {mfr}\n"
-            f"- Part number (MPN): {mpn}\n\n"
-            f"Use this search intent/query:\n{query}\n\n"
-            f"Return distributor product detail pages (HTML) that match the exact MPN."
-        )
+        found_allowed: List[str] = []
+        found_any_exact: List[str] = []
 
         try:
-            # Try with filters only if enabled, but transparently fall back if the model rejects it.
-            if self.enable_domain_filtering:
-                try:
-                    resp = self._do_search(prompt, with_filters=True)
-                except BadRequestError as e:
-                    msg = str(e)
-                    if "filters" in msg and "not supported" in msg:
-                        logger.warning("Model rejected web_search filters; retrying without filters.")
-                        resp = self._do_search(prompt, with_filters=False)
-                    else:
-                        raise
-            else:
-                resp = self._do_search(prompt, with_filters=False)
+            for q in queries:
+                prompt = self._build_prompt(mfr, mpn, q)
+                urls = self._search_once(prompt)
 
-            urls = _extract_urls_from_sources(resp)
-            logger.info(f"Extracted {len(urls)} raw URLs before filtering")
+                # 1) Keep only exact MPN matches (ignoring hyphens/case)
+                exact = [u for u in urls if _url_contains_mpn(u, mpn)]
+                # 2) Keep only pages that look like product detail pages
+                exact = [u for u in exact if _looks_like_product_detail(u)]
+                # 3) Prefer HTML over PDF by scoring later
 
-            # Filter to only allowed domains
-            urls = [u for u in urls if _is_domain_allowed(u, self.allowed_domains)]
-            logger.info(f"After domain filtering: {len(urls)} URLs from allowed domains")
+                if not exact:
+                    continue
 
-            # Normalize + de-dupe (remove utm_*, fragments) to avoid duplicates
-            urls = [_strip_tracking(u) for u in urls]
-            urls = list(dict.fromkeys(urls))
+                # Save exact from ANY domain (for last-resort fallback)
+                for u in exact:
+                    if u not in found_any_exact:
+                        found_any_exact.append(u)
 
-            # Rank
-            urls_sorted = sorted(urls, key=lambda u: _score_url(u, mpn), reverse=True)
+                # Optionally enforce allowlist
+                if self.enforce_allowed_domains:
+                    allowed = [u for u in exact if _is_domain_allowed(u, self.allowed_domains)]
+                else:
+                    allowed = exact
 
-            # ✅ HARD FILTER: exact MPN must appear in URL (prevents XG8T-0231 when you want XG8T-0831)
-            mpn_l = mpn.lower()
-            exact_urls = [u for u in urls_sorted if mpn_l in u.lower()]
+                for u in allowed:
+                    if u not in found_allowed:
+                        found_allowed.append(u)
 
-            # Prefer non-PDF among exact matches
-            exact_html = [u for u in exact_urls if not _is_pdf(u)]
-            exact_pdf = [u for u in exact_urls if _is_pdf(u)]
+                # Stop early if we already have enough good URLs
+                if len(found_allowed) >= self.max_urls:
+                    break
 
-            if exact_html or exact_pdf:
-                # Keep up to 3, HTML preferred
-                state["candidate_urls"] = exact_html[:3] if exact_html else exact_pdf[:3]
-            else:
-                logger.warning("No exact-MPN URLs found for %s; falling back to best matches.", mpn)
-                html_urls = [u for u in urls_sorted if not _is_pdf(u)]
-                pdf_urls = [u for u in urls_sorted if _is_pdf(u)]
-                state["candidate_urls"] = html_urls[:3] if html_urls else pdf_urls[:3]
+            # Choose best pool: prefer allowlisted, else any exact
+            final_pool = found_allowed if found_allowed else found_any_exact
+
+            # ✅ NEVER return wrong parts:
+            # If even final_pool is empty, we return [] (no bogus fallbacks).
+            if not final_pool:
+                logger.warning("No exact product detail URLs found for %s.", mpn)
+                state["candidate_urls"] = []
+                return state
+
+            # Rank and return top N
+            final_sorted = sorted(final_pool, key=lambda u: _score_url(u, mpn), reverse=True)
+
+            # Prefer non-PDF if available
+            html = [u for u in final_sorted if not _is_pdf(u)]
+            pdf = [u for u in final_sorted if _is_pdf(u)]
+            chosen = (html if html else pdf)[: self.max_urls]
+
+            state["candidate_urls"] = chosen
+            return state
 
         except Exception:
             logger.exception("Web search failed")
             state["candidate_urls"] = []
-
-        return state
+            return state
