@@ -1,6 +1,8 @@
 # backend/nodes/component_dimensions/search_urls_node.py
 
 import logging
+import os
+import re
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 
@@ -19,14 +21,14 @@ DEFAULT_ALLOWED_DOMAINS = [
     # We'll only use this when the model supports `filters`.
     "digikey.com",
     "mouser.com",
-    "arrow.com",
-    "farnell.com",
-    "newark.com",
-    "rs-online.com",
-    "tme.eu",
-    "distrelec.com",
-    "heilind.com",
-    "octopart.com",
+    # "arrow.com",
+    # "farnell.com",
+    # "newark.com",
+    # "rs-online.com",
+    # "tme.eu",
+    # "distrelec.com",
+    # "heilind.com",
+    # "octopart.com",
 ]
 
 
@@ -84,21 +86,32 @@ def _extract_urls_from_sources(resp: Any) -> List[str]:
     """
     Pull URLs from `web_search_call.action.sources` (enabled by include=["web_search_call.action.sources"]).
     Works with both dict-ish and typed SDK objects.
+    Falls back to extracting URLs from message content if sources aren't available.
     """
     urls: List[str] = []
     output_items = _get(resp, "output", []) or []
 
     for item in output_items:
-        if _get(item, "type") != "web_search_call":
-            continue
+        item_type = _get(item, "type")
+        
+        if item_type == "web_search_call":
+            action = _get(item, "action", {}) or {}
+            sources = _get(action, "sources", []) or []
 
-        action = _get(item, "action", {}) or {}
-        sources = _get(action, "sources", []) or []
-
-        for src in sources:
-            url = _get(src, "url")
-            if url:
-                urls.append(url)
+            for src in sources:
+                url = _get(src, "url")
+                if url:
+                    urls.append(url)
+        
+        elif item_type == "message":
+            # Fallback: Extract URLs from message content (where the AI writes the results)
+            content = _get(item, "content")
+            if content:
+                content_str = str(content)
+                # Extract URLs using regex
+                url_pattern = r'https?://[^\s<>"{}|\\^`\[\]()]+[^\s<>"{}|\\^`\[\]().,;:\']'
+                found_urls = re.findall(url_pattern, content_str)
+                urls.extend(found_urls)
 
     # de-dupe, keep order
     logger.info(f"Extracted {len(urls)} URLs from web search")
@@ -126,6 +139,22 @@ def _strip_tracking(url: str) -> str:
         return url
 
 
+def _is_domain_allowed(url: str, allowed_domains: List[str]) -> bool:
+    """
+    Check if a URL's domain matches any of the allowed domains.
+    Supports subdomain matching (e.g., www.digikey.com matches digikey.com).
+    """
+    try:
+        host = urlparse(url).netloc.lower()
+        for domain in allowed_domains:
+            # Check if host ends with the domain (supports subdomains)
+            if host == domain.lower() or host.endswith("." + domain.lower()):
+                return True
+        return False
+    except Exception:
+        return False
+
+
 class SearchUrlsNode:
     """
     Finds candidate product detail pages (HTML preferred) for a component.
@@ -141,9 +170,15 @@ class SearchUrlsNode:
         self,
         api_key: Optional[str] = None,
         model: str = "gpt-4o-mini",
-        enable_domain_filtering: bool = False,
+        enable_domain_filtering: bool = True,  # Enable by default to restrict to allowed domains
         allowed_domains: Optional[List[str]] = None,
     ):
+        # Explicitly read API key from environment if not provided
+        if api_key is None:
+            api_key = os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                logger.warning("No OPENAI_API_KEY found in environment!")
+        
         self.client = OpenAI(api_key=api_key)
         self.model = model
         self.enable_domain_filtering = enable_domain_filtering
@@ -193,7 +228,6 @@ class SearchUrlsNode:
             f"- Manufacturer: {mfr}\n"
             f"- Part number (MPN): {mpn}\n\n"
             f"Use this search intent/query:\n{query}\n\n"
-            f"We need results from digikey.com or mouser.com! "
             f"Return distributor product detail pages (HTML) that match the exact MPN."
         )
 
@@ -213,6 +247,11 @@ class SearchUrlsNode:
                 resp = self._do_search(prompt, with_filters=False)
 
             urls = _extract_urls_from_sources(resp)
+            logger.info(f"Extracted {len(urls)} raw URLs before filtering")
+
+            # Filter to only allowed domains
+            urls = [u for u in urls if _is_domain_allowed(u, self.allowed_domains)]
+            logger.info(f"After domain filtering: {len(urls)} URLs from allowed domains")
 
             # Normalize + de-dupe (remove utm_*, fragments) to avoid duplicates
             urls = [_strip_tracking(u) for u in urls]
