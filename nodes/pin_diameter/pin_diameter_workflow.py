@@ -3,12 +3,12 @@
 import logging
 from typing import Dict, Any
 from langchain_openai import ChatOpenAI
-from .web_search_node_new import WebSearchNode
+# from .web_search_node_new import WebSearchNode
+from .web_search_node import WebSearchNode
 from .scrape_pdf_node import ScrapePdfNode
 from .pin_diameter_from_image_node import PinDiameterFromImageNode
 
 logger = logging.getLogger(__name__)
-
 
 class PinDiameterWorkflow:
     """Orchestrates the simplified pin diameter extraction workflow."""
