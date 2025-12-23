@@ -29,10 +29,10 @@ def main():
     print()
     
     # Load input state from previous node
-    input_file = Path(__file__).parent / "node_scrape_page_state.json"
+    input_file = Path(__file__).parent / "state_1_web_search.json"
     if not input_file.exists():
         print(f"❌ Error: {input_file.name} not found!")
-        print("   Run test_scrape_page_node.py first to generate the state file.")
+        print("   Run test_web_search_node.py first to generate the state file.")
         return
     
     with open(input_file, 'r', encoding='utf-8') as f:
@@ -40,7 +40,7 @@ def main():
     
     pdf_urls = input_state.get('candidate_pdf_urls', [])
     
-    print("📥 Input State (from node_scrape_page_state.json):")
+    print("📥 Input State (from state_1_web_search.json):")
     pprint(input_state, indent=2)
     print()
     
@@ -127,7 +127,7 @@ def main():
         # Replace binary data with count
         output_state_json['pdf_images'] = [f"<binary_image_{i}>" for i in range(len(output_state_json['pdf_images']))]
     
-    output_file = Path(__file__).parent / "node_scrape_pdf_state.json"
+    output_file = Path(__file__).parent / "state_2_scrape_pdf.json"
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_state_json, f, indent=2, ensure_ascii=False)
     

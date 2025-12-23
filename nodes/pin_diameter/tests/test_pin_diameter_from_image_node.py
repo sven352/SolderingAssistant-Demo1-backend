@@ -24,12 +24,12 @@ from backend.nodes.pin_diameter.pin_diameter_from_image_node import PinDiameterF
 
 def main():
     print("=" * 70)
-    print("  Manual Test: ExtractDataNode")
+    print("  Manual Test: PinDiameterFromImageNode")
     print("=" * 70)
     print()
     
     # Load input state from previous node
-    input_file = Path(__file__).parent / "node_scrape_pdf_state.json"
+    input_file = Path(__file__).parent / "state_2_scrape_pdf.json"
     if not input_file.exists():
         print(f"❌ Error: {input_file.name} not found!")
         print("   Run test_scrape_pdf_node.py first to generate the state file.")
@@ -41,7 +41,7 @@ def main():
     final_pdf_url = input_state.get('final_pdf_url')
     pdf_text = input_state.get('pdf_text')
     
-    print("📥 Input State (from node_scrape_pdf_state.json):")
+    print("📥 Input State (from state_2_scrape_pdf.json):")
     
     # Display input state but truncate long text fields
     input_display = input_state.copy()
@@ -169,7 +169,7 @@ def main():
     if 'pdf_images' in output_state_json and output_state_json['pdf_images']:
         output_state_json['pdf_images'] = [f"<binary_image_{i}>" for i in range(len(output_state_json['pdf_images']))]
     
-    output_file = Path(__file__).parent / "node_extract_data_state.json"
+    output_file = Path(__file__).parent / "state_3_pin_diameter_final.json"
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_state_json, f, indent=2, ensure_ascii=False)
     

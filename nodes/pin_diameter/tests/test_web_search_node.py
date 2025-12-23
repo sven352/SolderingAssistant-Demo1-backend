@@ -30,17 +30,26 @@ def main():
     print("=" * 70)
     print()
     
-    # Load input state from previous node
-    input_file = Path(__file__).parent / "node_generate_query_state.json"
-    if not input_file.exists():
-        print(f"❌ Error: {input_file.name} not found!")
-        print("   Run test_generate_query_node.py first to generate the state file.")
-        return
+    # Create initial state matching the workflow
+    input_state = {
+        "ref_id": "J1",
+        "manufacturer_name": "Omron Electronics",
+        "manufacturer_part_number": "XG8T-0831",
+        "retry_count": 0,
+        "max_retries": 2,
+        "search_query": "",
+        "search_results": [],
+        "candidate_pdf_urls": [],
+        "candidate_page_urls": [],
+        "final_pdf_url": None,
+        "feedback": "",
+        "pin_diameter": None,
+        "hole_diameter": None,
+        "pdf_text": None,
+        "pdf_images": []
+    }
     
-    with open(input_file, 'r', encoding='utf-8') as f:
-        input_state = json.load(f)
-    
-    print("📥 Input State (from node_generate_query_state.json):")
+    print("📥 Input State:")
     pprint(input_state, indent=2)
     print()
     
@@ -87,7 +96,7 @@ def main():
     print()
     
     # Save output state for next node
-    output_file = Path(__file__).parent / "node_web_search_state.json"
+    output_file = Path(__file__).parent / "state_1_web_search.json"
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(output_state, f, indent=2, ensure_ascii=False)
     
