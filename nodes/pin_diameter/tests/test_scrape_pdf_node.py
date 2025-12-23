@@ -11,12 +11,12 @@ from pathlib import Path
 from pprint import pprint
 import os
 from dotenv import load_dotenv
+load_dotenv()
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
 # Load environment variables
-load_dotenv()
 
 from langchain_openai import ChatOpenAI
 from nodes.pin_diameter.scrape_pdf_node import ScrapePdfNode
