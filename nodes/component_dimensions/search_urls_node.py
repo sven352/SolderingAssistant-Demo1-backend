@@ -25,7 +25,7 @@ DEFAULT_ALLOWED_DOMAINS = [
 
     # Mouser
     "mouser.com",
-    "mouser.ch",
+    # Note: mouser.ch removed due to Unicode character issues in URLs
 ]
 
 # Query params we strip to avoid duplicates
@@ -247,9 +247,9 @@ class SearchUrlsNode:
 
         allowed_domains: Optional[List[str]] = None,
 
-        # New: local filtering on extracted URLs (recommended True)
-        enforce_allowed_domains: bool = True,
-
+        # New: local filtering on extracted URLs 
+        enforce_allowed_domains: bool = False,
+ 
         # How many URLs to return
         max_urls: int = 3,
     ):
@@ -379,6 +379,17 @@ class SearchUrlsNode:
                 # Optionally enforce allowlist
                 if self.enforce_allowed_domains:
                     allowed = [u for u in exact if _is_domain_allowed(u, self.allowed_domains)]
+                    filtered_out = [u for u in exact if not _is_domain_allowed(u, self.allowed_domains)]
+                    
+                    if filtered_out:
+                        logger.info(f"Filtered out {len(filtered_out)} URL(s) not in allowed domains:")
+                        for u in filtered_out:
+                            logger.info(f"  ❌ {u}")
+                    
+                    if allowed:
+                        logger.info(f"Remaining {len(allowed)} URL(s) after domain filtering:")
+                        for u in allowed:
+                            logger.info(f"  ✅ {u}")
                 else:
                     allowed = exact
 

@@ -54,7 +54,7 @@ def main():
         api_key=os.getenv("OPENAI_API_KEY"),
         model="gpt-4o",
         enable_domain_filtering=False,  # gpt-4o-mini rejects `filters` -> keep False
-        enforce_allowed_domains=True,    # still enforce local allowlist
+        enforce_allowed_domains=False,    # still enforce local allowlist
     )
 
     output_state = node.execute(input_state)
