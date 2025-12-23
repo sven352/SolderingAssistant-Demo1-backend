@@ -22,7 +22,10 @@ from nodes.component_dimensions.search_urls_node import SearchUrlsNode
 
 
 def main():
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
 
     print("=" * 70)
     print("  Manual Test: SearchUrlsNode")
@@ -49,8 +52,9 @@ def main():
     # - The OpenAI SDK will also auto-read OPENAI_API_KEY from env if api_key=None.
     node = SearchUrlsNode(
         api_key=os.getenv("OPENAI_API_KEY"),
-        model="gpt-4o-mini",
+        model="gpt-4o",
         enable_domain_filtering=False,  # gpt-4o-mini rejects `filters` -> keep False
+        enforce_allowed_domains=True,    # still enforce local allowlist
     )
 
     output_state = node.execute(input_state)

@@ -48,9 +48,10 @@ def main():
         return
     
     # Initialize LLM
-    print("🤖 Initializing LLM (gpt-4o-mini with web search)...")
+    
+    print("🤖 Initializing LLM (gpt-4o with web search)...")
     llm = ChatOpenAI(
-        model="gpt-4o-mini",
+        model="gpt-4o",
         api_key=os.getenv("OPENAI_API_KEY"),
         temperature=0
     )

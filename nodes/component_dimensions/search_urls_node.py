@@ -238,7 +238,7 @@ class SearchUrlsNode:
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "gpt-4o-mini",
+        model: str = "gpt-4o",
 
         # Legacy name kept:
         # True  -> try tool-level filters first (may be rejected by some models)
@@ -304,6 +304,9 @@ class SearchUrlsNode:
         urls = _extract_urls_from_sources(resp)
         urls = [_strip_tracking(u) for u in urls]
         urls = list(dict.fromkeys(urls))
+        # print out url
+        for u in urls:
+            logger.debug(f"Found URL: {u}")
         return urls
 
     def _build_prompt(self, manufacturer: str, mpn: str, query: str) -> str:
