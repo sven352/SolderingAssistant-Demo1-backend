@@ -168,7 +168,7 @@ async def run_solder_analysis(payload: RunSolderAnalysisRequest):
 async def execute_analysis_workflow(project_id: str, project_dir: str):
     """Execute the analysis workflow with real-time updates"""
     
-    # Define the workflow nodes
+    # Define the workflow nodes - matches refactored calculator
     nodes = [
         "IdentifyRelevantFiles",
         "ExtractTHTComponents",
@@ -176,10 +176,9 @@ async def execute_analysis_workflow(project_id: str, project_dir: str):
         "ExtractLayerThickness",
         "ExtractHoleDiameters",
         "ExtractHolePositions",
-        # TODO: Add remaining nodes when ready
-        # "ExtractComponentData",
-        # "MatchPinsToHoles",
-        # "CalculateSolderVolume"
+        "ExtractComponentData",
+        "MatchPinsToHoles",
+        "CalculateSolderVolume"
     ]
     
     try:
@@ -357,9 +356,149 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
         try:
             holes_key, holes_value = await extract_hole_positions()
             results[holes_key] = holes_value
+            calculator.holes = holes_value  # Store in calculator for later use
         except Exception as e:
             logger.error(f"Error extracting hole positions: {e}")
             # Continue even if hole positions fail
+        
+        # Node 7: Extract Component Data (dimensions and pin diameter for each component)
+        async def extract_component_data():
+            await send_node_update(project_id, nodes[6], "running", 
+                                 {"tht_components_count": len(results.get('tht_components', []))})
+            
+            def run_extract():
+                tht_components_raw = results.get('tht_components', [])
+                component_data_results = []
+                
+                for comp in tht_components_raw:
+                    ref_id = comp.get('ref_id', '')
+                    manufacturer = comp.get('manufacturer_name', '')
+                    part_number = comp.get('manufacturer_part_number', '')
+                    
+                    # Extract dimensions using DimensionWorkflow
+                    dimension_state = calculator.dimension_workflow.execute(
+                        manufacturer=manufacturer,
+                        part_number=part_number
+                    )
+                    dimensions = dimension_state.get('dimensions', {})
+                    
+                    # Extract pin diameter using PinDiameterWorkflow
+                    pin_state = calculator.pin_diameter_workflow.execute(
+                        ref_id=ref_id,
+                        manufacturer_name=manufacturer,
+                        manufacturer_part_number=part_number
+                    )
+                    
+                    component_data_results.append({
+                        'ref_id': ref_id,
+                        'width': dimensions.get('width', 0),
+                        'length': dimensions.get('length', 0),
+                        'pin_diameter': pin_state.get('pin_diameter', 0)
+                    })
+                
+                return component_data_results
+            
+            result = await loop.run_in_executor(executor, run_extract)
+            await send_node_update(project_id, nodes[6], "completed",
+                                 {"tht_components_count": len(results.get('tht_components', []))},
+                                 {"components_processed": len(result)})
+            return ('component_data', result)
+        
+        # Node 8: Match Pins to Holes
+        async def match_pins_to_holes():
+            await send_node_update(project_id, nodes[7], "running", 
+                                 {"components": len(calculator.tht_components),
+                                  "holes": len(calculator.holes)})
+            
+            def run_match():
+                component_data = results.get('component_data', [])
+                positions = results.get('positions', {})
+                
+                # Build component objects for matching
+                from models import THTComponent
+                calculator.tht_components = []
+                component_width_and_length_results = None
+                pin_diameter_results = []
+                
+                for comp_data in component_data:
+                    ref_id = comp_data['ref_id']
+                    width = comp_data['width']
+                    length = comp_data['length']
+                    pin_diameter = comp_data['pin_diameter']
+                    
+                    if component_width_and_length_results is None:
+                        component_width_and_length_results = {
+                            "width": width,
+                            "length": length,
+                        }
+                    
+                    pin_diameter_results.append({
+                        "ref_id": ref_id,
+                        "pin_diameter": pin_diameter
+                    })
+                    
+                    new_component = THTComponent(
+                        ref_id=ref_id,
+                        center_x=positions.get(ref_id, {}).get('x', 0),
+                        center_y=positions.get(ref_id, {}).get('y', 0),
+                        width=width,
+                        length=length,
+                        pins=[{'diameter': pin_diameter}]
+                    )
+                    calculator.tht_components.append(new_component)
+                
+                # Perform matching
+                matches = calculator.match_pins_node(
+                    tht_components=calculator.tht_components,
+                    holes=calculator.holes,
+                    component_center_positions=positions,
+                    component_width_and_length_results=component_width_and_length_results,
+                    pin_diameter_results=pin_diameter_results
+                )
+                return matches
+            
+            result = await loop.run_in_executor(executor, run_match)
+            await send_node_update(project_id, nodes[7], "completed",
+                                 {"components": len(calculator.tht_components)},
+                                 {"matches_count": len(result) if result else 0})
+            return ('matches', result)
+        
+        # Node 9: Calculate Solder Volume
+        async def calculate_solder_volume():
+            await send_node_update(project_id, nodes[8], "running", 
+                                 {"matches_count": len(results.get('matches', []))})
+            
+            def run_calculate():
+                matches = results.get('matches', [])
+                return calculator.calculate_volume_node(matches=matches)
+            
+            result = await loop.run_in_executor(executor, run_calculate)
+            await send_node_update(project_id, nodes[8], "completed",
+                                 {"matches_count": len(results.get('matches', []))},
+                                 {"results_count": len(result) if result else 0})
+            return ('solder_volumes', result)
+        
+        # Execute remaining nodes sequentially
+        try:
+            comp_data_key, comp_data_value = await extract_component_data()
+            results[comp_data_key] = comp_data_value
+        except Exception as e:
+            logger.error(f"Error extracting component data: {e}")
+            raise
+        
+        try:
+            matches_key, matches_value = await match_pins_to_holes()
+            results[matches_key] = matches_value
+        except Exception as e:
+            logger.error(f"Error matching pins to holes: {e}")
+            raise
+        
+        try:
+            volumes_key, volumes_value = await calculate_solder_volume()
+            results[volumes_key] = volumes_value
+        except Exception as e:
+            logger.error(f"Error calculating solder volumes: {e}")
+            raise
         
         return results
         

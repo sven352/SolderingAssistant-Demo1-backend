@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from pprint import pprint
 import os
+import logging
 from dotenv import load_dotenv
 
 # Add parent directory to path
@@ -19,6 +20,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Load environment variables
 load_dotenv()
+
+# Enable debug logging
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
 
 from langchain_openai import ChatOpenAI
 from nodes.component_dimensions.dimension_workflow import DimensionWorkflow
@@ -57,9 +64,9 @@ def main():
     
     # Initialize LLM
     print("🤖 Initializing LLM...")
-    print("   - GPT-4o-mini for dimension extraction")
+    print("   - GPT-4o for dimension extraction")
     llm = ChatOpenAI(
-        model_name="gpt-4o-mini",
+        model_name="gpt-4o",
         temperature=0
     )
     print()

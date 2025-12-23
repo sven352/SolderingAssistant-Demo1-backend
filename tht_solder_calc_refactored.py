@@ -16,10 +16,13 @@ from nodes import (
     IdentifyRelevantFilesNode,
     ExtractTHTComponentsNode,
     ExtractComponentPositionsNode,
+    ExtractHolePositionsNode, # extract hole positions and diameters
     ExtractLayerThicknessNode,
-    ExtractHoleDiametersNode,
-    ExtractHolePositionsNode,
-    ExtractComponentDataNode,
+    
+    DimensionWorkflow,
+    PinDiameterWorkflow, 
+
+    
     MatchPinsToHolesNode,
     CalculateSolderVolumeNode,
 )
@@ -85,27 +88,101 @@ class THTSolderCalculator:
             llm_json=self.llm_json
         )
 
+        self.extract_hole_positions_and_diameters_node = ExtractHolePositionsNode(
+            project_dir=self.project_dir,
+            llm_json=self.llm_json
+        )
+
         self.extract_layer_thickness_node = ExtractLayerThicknessNode(
             project_dir=self.project_dir,
             llm_json=self.llm_json
         )
 
-        self.extract_hole_diameters_node = ExtractHoleDiametersNode(
-            project_dir=self.project_dir,
-            llm_json=self.llm_json
-        )
-
-        self.extract_component_data_node = ExtractComponentDataNode(
-            project_dir=self.project_dir,
-            llm_json=self.llm_json,
-            openai_client=self.openai_client
+        # Initialize workflow nodes
+        self.dimension_workflow = DimensionWorkflow(llm=self.llm)
+        
+        # For pin diameter workflow, we need a vision-capable model
+        self.llm_vision = ChatOpenAI(model_name="gpt-4o", temperature=0)
+        pdf_images_dir = self.project_dir / "pdf_images"
+        pdf_images_dir.mkdir(exist_ok=True)
+        self.pin_diameter_workflow = PinDiameterWorkflow(
+            llm=self.llm,
+            llm_vision=self.llm_vision,
+            pdf_images_dir=str(pdf_images_dir)
         )
 
         self.match_pins_node = MatchPinsToHolesNode(
-            default_pin_factor=self.DEFAULT_PIN_FACTOR
+            fallback_pin_factor=self.DEFAULT_PIN_FACTOR
         )
 
         self.calculate_volume_node = CalculateSolderVolumeNode()
+
+    def extract_hole_diameters_node(self, drill_diameters_file: str) -> Dict[str, float]:
+        """
+        Extract hole diameters from drill diameters file
+        This method extracts tool diameter mappings from the drill report file.
+        For API compatibility.
+        
+        Args:
+            drill_diameters_file: Name of the drill diameters file (e.g., .DRR)
+            
+        Returns:
+            Dictionary mapping tool IDs to diameters in mm (e.g., {'T01': 0.7, 'T02': 1.1})
+        """
+        try:
+            from langchain.prompts import PromptTemplate
+            from langchain.output_parsers import StructuredOutputParser, ResponseSchema
+            
+            drill_path = self.project_dir / drill_diameters_file
+            
+            # Load file with encoding fallback
+            encodings = ['utf-8', 'latin-1', 'windows-1252']
+            content = None
+            for encoding in encodings:
+                try:
+                    with open(drill_path, 'r', encoding=encoding) as f:
+                        content = f.read()
+                        logger.info(f"Loaded drill diameters file with encoding {encoding}")
+                        break
+                except UnicodeDecodeError:
+                    continue
+
+            if content is None:
+                raise ValueError(f"Could not decode {drill_path}")
+
+            # Define schema for JSON output
+            schema = [
+                ResponseSchema(
+                    name="diameters",
+                    description="Object mapping tool IDs (e.g., 'T01') to their diameters in millimeters",
+                    type="object"
+                )
+            ]
+            parser = StructuredOutputParser.from_response_schemas(schema)
+            format_instructions = parser.get_format_instructions()
+
+            prompt = PromptTemplate(
+                input_variables=["content"],
+                partial_variables={"format_instructions": format_instructions},
+                template="""
+                Analyze the following drill diameters file content (likely a drill report) and extract tool diameters.
+                Look for tool definitions (e.g., 'T01 0.7mm (28mil)') and extract the diameter in millimeters.
+                Return a JSON object with a single key 'diameters' mapping tool IDs (e.g., 'T01') to their diameters in millimeters.
+                Ensure the output is a valid JSON object matching this schema:
+                {format_instructions}
+                Output only the JSON object, with no additional text or explanations.
+                Content: {content}
+                """
+            )
+            chain = prompt | self.llm_json | parser
+            response = chain.invoke({"content": content})
+            logger.info(f"Extracted diameters: {response['diameters']}")
+            
+            return response["diameters"]
+            
+        except Exception as e:
+            logger.error(f"Error extracting hole diameters: {e}")
+            raise
 
     def process(self, datasheet_paths: Dict[str, str] = None) -> List[Dict[str, float]]:
         """
@@ -136,10 +213,11 @@ class THTSolderCalculator:
             self.layer_thickness = self.extract_layer_thickness_node(layer_stack_file=files['layer_stack'])
             logger.info(f"layer_thickness: {self.layer_thickness}")
 
+            # Step 3: Extract hole diameters
             diameters = self.extract_hole_diameters_node(drill_diameters_file=files['drill_diameters'])
             logger.info("diameters:\n%s", pformat(diameters))
 
-            # Create extract_hole_positions_node with layer_thickness
+            # Step 4: Extract hole positions (with layer_thickness)
             extract_hole_positions_node = ExtractHolePositionsNode(
                 project_dir=self.project_dir,
                 llm_json=self.llm_json,
@@ -151,31 +229,70 @@ class THTSolderCalculator:
             )
             logger.info(f"holes_assigned_length: {len(self.holes)}")
 
-            # Step 3 & 4: Process component data and create THTComponent objects
+            pin_diameter_results = []
+            component_width_and_length_results = None
+
+            # Step 5 & 6: Process component data using new workflows
             for comp in tht_components_raw:
                 ref_id = comp['ref_id']
-                component_data = self.extract_component_data_node.execute(component_info=comp)
-                logger.info(f"component_data_for_{ref_id}:\n{pformat(component_data)}")
+                manufacturer = comp.get('manufacturer_name', '')
+                part_number = comp.get('manufacturer_part_number', '')
+                
+                logger.info(f"Processing component {ref_id}: {manufacturer} {part_number}")
+                
+                # Extract dimensions using DimensionWorkflow
+                dimension_state = self.dimension_workflow.execute(
+                    manufacturer=manufacturer,
+                    part_number=part_number
+                )
+                dimensions = dimension_state.get('dimensions', {})
+                width = dimensions.get('width', 0)
+                length = dimensions.get('length', 0)
+                logger.info(f"Dimensions for {ref_id}: width={width}, length={length}")
+                
+                # Extract pin diameter using PinDiameterWorkflow
+                pin_state = self.pin_diameter_workflow.execute(
+                    ref_id=ref_id,
+                    manufacturer_name=manufacturer,
+                    manufacturer_part_number=part_number
+                )
+                pin_diameter = pin_state.get('pin_diameter', 0)
+                logger.info(f"Pin diameter for {ref_id}: {pin_diameter}")
+
+                # Capture global width/length once (MatchPinsToHolesNode expects a global dims object)
+                if component_width_and_length_results is None:
+                    component_width_and_length_results = {
+                        "width": width,
+                        "length": length,
+                    }
+
+                pin_diameter_results.append({
+                    "ref_id": ref_id,
+                    "pin_diameter": pin_diameter
+                })
 
                 new_component = THTComponent(
                     ref_id=ref_id,
                     center_x=positions.get(ref_id, {}).get('x', 0),
                     center_y=positions.get(ref_id, {}).get('y', 0),
-                    width=component_data['width'],
-                    length=component_data['length'],
-                    pins=[{'diameter': component_data['pin_diameter']}]
+                    width=width,
+                    length=length,
+                    pins=[{'diameter': pin_diameter}]
                 )
                 self.tht_components.append(new_component)
                 logger.info(f"added_tht_component: {new_component}")
 
-            # Step 5: Match pins to holes
+            # Step 7: Match pins to holes
             matches = self.match_pins_node(
                 tht_components=self.tht_components,
-                holes=self.holes
+                holes=self.holes,
+                component_center_positions=positions,
+                component_width_and_length_results=component_width_and_length_results,
+                pin_diameter_results=pin_diameter_results
             )
             logger.info("matches:\n%s", pformat(matches))
 
-            # Step 6: Calculate solder volumes
+            # Step 8: Calculate solder volumes
             results = self.calculate_volume_node(matches=matches)
             logger.info("final_results:\n%s", pformat(results))
             logger.info("========================================")

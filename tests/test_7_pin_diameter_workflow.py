@@ -1,10 +1,10 @@
 """
 Manual test for PinDiameterWorkflow
 Tests the complete pin diameter extraction workflow for all THT components.
-Requires: state_4_layer_thickness.json (from ExtractLayerThicknessNode)
-Creates: state_5_pin_diameters.json
+Requires: state_6_component_width_and_length.json (from DimensionWorkflow)
+Creates: state_7_pin_diameters.json
 
-WARNING: This workflow uses web search and GPT-4o vision, which can be expensive!
+This workflow extracts pin diameter and hole diameter for THT components.
 """
 
 import sys
@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from pprint import pprint
 import os
+import logging
 from dotenv import load_dotenv
 
 # Add parent directory to path
@@ -20,13 +21,19 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Load environment variables
 load_dotenv()
 
+# Enable debug logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+
 from langchain_openai import ChatOpenAI
 from nodes.pin_diameter.pin_diameter_workflow import PinDiameterWorkflow
 
 
 def main():
     print("="*70)
-    print("  Manual Test 5: PinDiameterWorkflow")
+    print("  Manual Test 7: PinDiameterWorkflow")
     print("="*70)
     print()
     
@@ -34,14 +41,17 @@ def main():
     input_file = Path(__file__).parent / "state_6_component_width_and_length.json"
     if not input_file.exists():
         print(f"❌ Error: {input_file.name} not found!")
-        print("   Run test_4_extract_layer_thickness.py first to generate the state file.")
+        print("   Run test_6_dimensions_workflow.py first to generate the state file.")
         return
     
     with open(input_file, 'r', encoding='utf-8') as f:
         input_state = json.load(f)
     
-    print("📥 Input State (from state_4_layer_thickness.json):")
-    pprint(input_state, indent=2)
+    print("📥 Input State (from state_6_component_width_and_length.json):")
+    print(f"   Project: {input_state.get('project_dir', 'N/A')}")
+    print(f"   THT Components: {len(input_state.get('tht_components', []))}")
+    print(f"   Holes: {len(input_state.get('holes', []))}")
+    print(f"   Dimension Results: {'Yes' if input_state.get('component_width_and_length_results') else 'No'}")
     print()
     
     # Check if we have THT components
@@ -54,24 +64,26 @@ def main():
     
     # Initialize LLMs
     print("🤖 Initializing LLMs...")
-    print("   - GPT-4o-mini for general tasks (NO JSON mode)")
+    print("   - GPT-4o-mini for general tasks")
     print("   - GPT-4o for vision analysis")
+    
     llm = ChatOpenAI(
-        model="gpt-4o-mini",
+        model="gpt-4o",
         temperature=0
     )
+    
     llm_vision = ChatOpenAI(
         model="gpt-4o",
         temperature=0
     )
     print()
     
-    # Create PDF images directory
+    # Initialize workflow with PDF images directory
     pdf_images_dir = Path(__file__).parent / "pdf_images"
     pdf_images_dir.mkdir(exist_ok=True)
     
-    # Initialize workflow
     print("🔧 Initializing PinDiameterWorkflow...")
+    print(f"   PDF Images Directory: {pdf_images_dir}")
     workflow = PinDiameterWorkflow(
         llm=llm,
         llm_vision=llm_vision,
@@ -80,7 +92,7 @@ def main():
     print()
     
     # Process each THT component
-    component_results = []
+    pin_diameter_results = []
     
     for i, component in enumerate(input_state['tht_components'], 1):
         print("="*70)
@@ -93,52 +105,33 @@ def main():
         
         try:
             # Execute workflow for this component
-            print("🚀 Starting workflow...")
+            print("🚀 Starting pin diameter extraction workflow...")
             result = workflow.execute(
                 ref_id=component['ref_id'],
                 manufacturer_name=component['manufacturer_name'],
                 manufacturer_part_number=component['manufacturer_part_number']
             )
             
-            print()
-            print("="*70)
-            print("📤 Complete Workflow State:")
-            print("="*70)
-            pprint(result, indent=2)
-            print()
-            
-            # Store result with component info and full state
-            component_result = {
-                "ref_id": component['ref_id'],
-                "manufacturer_name": component['manufacturer_name'],
-                "manufacturer_part_number": component['manufacturer_part_number'],
-                "search_query": result.get('search_query'),
-                "search_results": result.get('search_results', []),
-                "candidate_pdf_urls": result.get('candidate_pdf_urls', []),
-                "candidate_page_urls": result.get('candidate_page_urls', []),
-                "final_pdf_url": result.get('final_pdf_url'),
+            # Store result
+            pin_diameter_results.append({
+                "ref_id": result['ref_id'],
+                "manufacturer_name": result['manufacturer_name'],
+                "manufacturer_part_number": result['manufacturer_part_number'],
                 "pin_diameter": result.get('pin_diameter'),
                 "hole_diameter": result.get('hole_diameter'),
-                "feedback": result.get('feedback'),
-                "pdf_text_length": len(result.get('pdf_text', '')) if result.get('pdf_text') else 0,
-                "pdf_images_count": len(result.get('pdf_images', []))
-            }
-            component_results.append(component_result)
+                "final_pdf_url": result.get('final_pdf_url'),
+                "feedback": result.get('feedback', '')
+            })
             
+            print()
             print("="*70)
-            print("📊 Summary for this component:")
+            print("📤 Pin Diameter Extraction Result:")
             print("="*70)
-            print(f"   Search Query: {result.get('search_query', 'Not generated')}")
-            print(f"   Search Results: {len(result.get('search_results', []))} results")
-            print(f"   Candidate PDFs: {len(result.get('candidate_pdf_urls', []))}")
-            print(f"   Candidate Pages: {len(result.get('candidate_page_urls', []))}")
-            print(f"   Final PDF URL: {result.get('final_pdf_url', 'Not found')}")
-            pdf_text = result.get('pdf_text')
-            print(f"   PDF Text Length: {len(pdf_text) if pdf_text else 0} chars")
-            print(f"   PDF Images: {len(result.get('pdf_images', []))} images")
-            print(f"   Pin Diameter: {result.get('pin_diameter', 'Not found')}")
-            print(f"   Hole Diameter: {result.get('hole_diameter', 'Not found')}")
-            print(f"   Feedback: {result.get('feedback', 'None')}")
+            print(f"   Pin Diameter: {result.get('pin_diameter', 'N/A')}")
+            print(f"   Hole Diameter: {result.get('hole_diameter', 'N/A')}")
+            print(f"   PDF URL: {result.get('final_pdf_url', 'N/A')}")
+            if result.get('feedback'):
+                print(f"   Feedback: {result['feedback']}")
             print()
             
         except Exception as e:
@@ -148,43 +141,31 @@ def main():
             traceback.print_exc()
             
             # Store error result
-            component_result = {
+            pin_diameter_results.append({
                 "ref_id": component['ref_id'],
                 "manufacturer_name": component['manufacturer_name'],
                 "manufacturer_part_number": component['manufacturer_part_number'],
-                "search_query": None,
-                "search_results": [],
-                "candidate_pdf_urls": [],
-                "candidate_page_urls": [],
-                "final_pdf_url": None,
                 "pin_diameter": None,
                 "hole_diameter": None,
-                "feedback": f"Error: {str(e)}",
-                "pdf_text_length": 0,
-                "pdf_images_count": 0
-            }
-            component_results.append(component_result)
+                "final_pdf_url": None,
+                "feedback": f"Error: {str(e)}"
+            })
     
     # Final summary
     print()
     print("="*70)
     print("📊 Final Summary")
     print("="*70)
-    print(f"✅ Processed {len(component_results)} component(s):")
-    for result in component_results:
-        print(f"   • {result['ref_id']}: Pin={result.get('pin_diameter', 'N/A')}, Hole={result.get('hole_diameter', 'N/A')}")
+    print(f"✅ Processed {len(pin_diameter_results)} component(s):")
+    for result in pin_diameter_results:
+        pin = result.get('pin_diameter', 'N/A')
+        hole = result.get('hole_diameter', 'N/A')
+        print(f"   • {result['ref_id']}: Pin={pin}, Hole={hole}")
     print()
     
     # Save output state for next node
-    output_state = {
-        "project_dir": input_state['project_dir'],
-        "files": input_state['files'],
-        "tht_components": input_state['tht_components'],
-        "holes": input_state.get('holes', []),  # Inherit holes information
-        "component_center_positions": input_state['component_center_positions'],
-        "component_width_and_length_results": input_state.get('component_width_and_length_results', []),
-        "pin_diameter_results": component_results
-    }
+    output_state = input_state.copy()
+    output_state["pin_diameter_results"] = pin_diameter_results
     
     output_file = Path(__file__).parent / "state_7_pin_diameters.json"
     with open(output_file, 'w', encoding='utf-8') as f:
