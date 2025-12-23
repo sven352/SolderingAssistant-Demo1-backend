@@ -28,7 +28,7 @@ class ExtractHolePositionsNode(BaseNode):
     Extracts hole positions
     """
 
-    def __init__(self, project_dir: Path, llm_json: ChatOpenAI): # ,layer_thickness: float)
+    def __init__(self, project_dir: Path, llm_json: ChatOpenAI, layer_thickness: float | None = None):
         """
         Initialize the node
 
@@ -39,6 +39,7 @@ class ExtractHolePositionsNode(BaseNode):
         super().__init__("ExtractHolePositions")
         self.project_dir = project_dir
         self.llm_json = llm_json
+        self.layer_thickness = layer_thickness
 
     def parse_coordinate_from_string(self, original_cord_value: str) -> tuple[float, float]:
         """
@@ -159,12 +160,43 @@ class ExtractHolePositionsNode(BaseNode):
         if not is_file and not path.is_dir():
             raise FileNotFoundError(f"Path is not a directory: {path}")
 
-    def execute(self, drill_positions_file: str) -> List[Hole]:
+    def _lookup_diameter(self, tool_id: str | None, tools: Dict[str, float], diameters_override: Dict[str, float] | None) -> float:
+        """
+        Resolve a diameter for a given tool id using:
+        1) diameters_override (from separate drill report) if provided
+        2) tools mapping extracted from the drill positions file
+        Falls back to 0.0 if nothing matches.
+        """
+        if not tool_id:
+            return 0.0
+
+        lookup_ids = {tool_id}
+        # Normalize common variants (T01 -> T1, T1 -> T01)
+        try:
+            stripped = tool_id.lstrip('Tt').lstrip('0')
+            if stripped:
+                lookup_ids.add(f"T{stripped}")
+                lookup_ids.add(f"T{int(stripped):02d}")
+        except Exception:
+            pass
+
+        for candidate in lookup_ids:
+            if diameters_override and candidate in diameters_override:
+                return float(diameters_override[candidate])
+        for candidate in lookup_ids:
+            if candidate in tools:
+                return float(tools[candidate])
+        return 0.0
+
+    def execute(self, drill_positions_file: str, diameters: Dict[str, float] | None = None,
+                layer_thickness: float | None = None) -> List[Hole]:
         """
         Extract hole positions, tool IDs, and diameters from drill file
 
         Args:
             drill_positions_file: Name of the drill positions file
+            diameters: Optional dict of tool diameters (from drill report) to override/verify
+            layer_thickness: Optional board thickness to attach to each hole
 
         Returns:
             List of Hole objects with x, y, diameter, layer_thickness, and tool_id
@@ -321,16 +353,26 @@ class ExtractHolePositionsNode(BaseNode):
             logger.info(f"Successfully verified {len(verified_holes)} holes ({len(corrected_holes)} corrected)")
 
             # Create Hole objects with tool_id and diameter
-            holes = [
-                Hole(
-                    x=float(h['x']),
-                    y=float(h['y']),
-                    diameter=float(tools.get(h['tool_id'], 0)) if h.get('tool_id') else None,
-                    tool_id=h.get('tool_id'),
-                    layer_thickness=None,  # layer_thickness/Hole Depth can be set later if needed
-                    original_cord_value=h.get('original_cord_value')
-                ) for h in verified_holes
-            ]
+            final_layer_thickness = (
+                layer_thickness if layer_thickness is not None else self.layer_thickness
+            )
+            if final_layer_thickness is None:
+                final_layer_thickness = 0.0
+
+            holes = []
+            for h in verified_holes:
+                tool_id = h.get('tool_id')
+                diameter = self._lookup_diameter(tool_id, tools, diameters)
+                holes.append(
+                    Hole(
+                        x=float(h['x']),
+                        y=float(h['y']),
+                        diameter=diameter,
+                        tool_id=tool_id,
+                        layer_thickness=float(final_layer_thickness),
+                        original_cord_value=h.get('original_cord_value')
+                    )
+                )
 
             logger.info(f"holes_list_length: {len(holes)}")
             logger.info(f"tool_definitions: {len(tools)} tools extracted")

@@ -106,3 +106,6 @@ class VerifyHoleDiametersNode(BaseNode):
         except Exception as e:
             logger.error(f"Error extracting hole diameters: {e}")
             raise
+
+# Backwards compatibility: older code imported ExtractHoleDiametersNode
+ExtractHoleDiametersNode = VerifyHoleDiametersNode
