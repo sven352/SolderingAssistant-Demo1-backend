@@ -10,7 +10,7 @@ from langchain.prompts import PromptTemplate
 from langchain.output_parsers import StructuredOutputParser, ResponseSchema
 from langchain_openai import ChatOpenAI
 
-from .base_node import BaseNode
+from ..base_node import BaseNode
 
 
 logger = logging.getLogger(__name__)
