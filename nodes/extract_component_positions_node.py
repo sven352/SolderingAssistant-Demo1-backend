@@ -76,9 +76,12 @@ class ExtractComponentPositionsNode(BaseNode):
             for current_path in files_to_try:
                 logger.info(f"Attempting to load {current_path}")
                 is_csv = current_path.suffix.lower() == '.csv'
-                delimiter = ',' if is_csv else '\t'  # Default to comma for CSV, tab for TXT
+                default_delimiter = ',' if is_csv else '\t'  # Default to comma for CSV, tab for TXT
 
-                # Try to detect delimiter
+                # Try to detect delimiter with each encoding
+                detected_encoding = None
+                delimiter = default_delimiter
+                
                 for encoding in encodings:
                     try:
                         with open(current_path, 'r', encoding=encoding) as f:
@@ -86,21 +89,28 @@ class ExtractComponentPositionsNode(BaseNode):
                             try:
                                 sniffer = csv.Sniffer()
                                 delimiter = sniffer.sniff(sample, delimiters=',;\t').delimiter
-                                logger.info(f"detected_delimiter_for_{current_path}: {delimiter}")
+                                logger.info(f"Detected delimiter '{delimiter}' for {current_path} with encoding {encoding}")
+                                detected_encoding = encoding
                                 break
                             except csv.Error:
-                                logger.warning(f"Could not detect delimiter for {current_path}, using default: '{delimiter}'")
+                                logger.warning(f"Could not detect delimiter for {current_path} with encoding {encoding}, using default: '{delimiter}'")
+                                detected_encoding = encoding
+                                delimiter = default_delimiter
                                 break
                     except UnicodeDecodeError as e:
                         logger.warning(f"Failed to read {current_path} with encoding {encoding}: {e}")
                         continue
 
-                if delimiter is None:
-                    logger.warning(f"Could not determine encoding for {current_path}, skipping")
-                    continue
+                # If delimiter detection failed for all encodings, still try to load with defaults
+                if detected_encoding is None:
+                    logger.warning(f"Could not detect delimiter/encoding for {current_path}, will try all encodings with default delimiter")
+                    encodings_to_try = encodings
+                else:
+                    # Try detected encoding first, then fallback to others
+                    encodings_to_try = [detected_encoding] + [enc for enc in encodings if enc != detected_encoding]
 
                 # Try loading with pandas
-                for encoding in encodings:
+                for encoding in encodings_to_try:
                     try:
                         df = pd.read_csv(
                             current_path,
