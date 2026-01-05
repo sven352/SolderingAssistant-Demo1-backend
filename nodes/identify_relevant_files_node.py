@@ -50,13 +50,22 @@ class IdentifyRelevantFilesNode(BaseNode):
         Execute file identification
 
         Returns:
-            Dictionary mapping file types to filenames
+            Dictionary mapping file types to filenames (relative paths from project_dir)
         """
         try:
             self.validate_path(self.project_dir)
             logger.info(f"Scanning project directory for relevant files: {self.project_dir}")
-            files = os.listdir(self.project_dir)
-            if not files:
+            
+            # Recursively find all files in the project directory
+            all_files = []
+            for root, dirs, files in os.walk(self.project_dir):
+                for file in files:
+                    # Get relative path from project_dir
+                    full_path = Path(root) / file
+                    rel_path = full_path.relative_to(self.project_dir)
+                    all_files.append(str(rel_path).replace('\\', '/'))  # Use forward slashes
+            
+            if not all_files:
                 raise FileNotFoundError(f"No files found in {self.project_dir}")
 
             # Define the JSON schema
@@ -75,13 +84,15 @@ class IdentifyRelevantFilesNode(BaseNode):
                 input_variables=["file_list"],
                 partial_variables={"format_instructions": format_instructions},
                 template="""
-                Given the following list of files: {file_list}
+                Given the following list of files (with relative paths): {file_list}
                 Identify exactly one file for each of the following types:
                 1. BOM file (Bill of Materials, typically .csv or .xlsx, contains component references)
                 2. Pick-and-place file (typically .csv or .txt, contains component positions)
                 3. Layer stack file (typically .txt or .lbr, contains PCB layer information)
                 4. Drill diameters file (typically .drr, contains hole sizes)
                 5. Drill positions file (typically .txt, contains hole coordinates in Excellon format)
+                
+                Return the FULL RELATIVE PATH (including any subdirectories) for each file.
                 Return a JSON object matching this schema:
                 {format_instructions}
                 Ensure the output is a valid JSON object with string values, without additional text or Markdown.
@@ -92,16 +103,17 @@ class IdentifyRelevantFilesNode(BaseNode):
             chain = prompt | self.llm_json | parser
 
             # Run the chain
-            result = chain.invoke({"file_list": json.dumps(files)})
+            result = chain.invoke({"file_list": json.dumps(all_files)})
             logger.info("file_identification_result:\n%s", pformat(result))
 
-            # Override for specific files
-            for fname in files:
+            # Override for specific files (check basename only)
+            for file_path in all_files:
+                fname = os.path.basename(file_path)
                 fname_lower = fname.lower()
                 if fname_lower == '2512_008_02_pogo_pin.drr':
-                    result['drill_diameters'] = fname
+                    result['drill_diameters'] = file_path
                 elif fname_lower == '2512_008_02_pogo_pin.txt':
-                    result['drill_positions'] = fname
+                    result['drill_positions'] = file_path
 
             # Validate the paths
             for file_type, fname in result.items():

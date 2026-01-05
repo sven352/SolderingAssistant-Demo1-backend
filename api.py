@@ -257,7 +257,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             )
             await send_node_update(project_id, nodes[1], "completed", 
                                  {"bom_file": files['bom']}, 
-                                 {"tht_components_count": len(result) if result else 0})
+                                 {"tht_components": result if result else []})
             return ('tht_components', result)
         
         # Node 3: Extract component positions
@@ -270,7 +270,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             )
             await send_node_update(project_id, nodes[2], "completed",
                                  {"pick_place_file": files['pick_and_place']},
-                                 {"positions_count": len(result) if result else 0})
+                                 {"positions": result if result else {}})
             return ('positions', result)
         
         # Node 4: Extract layer thickness
@@ -297,7 +297,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             )
             await send_node_update(project_id, nodes[4], "completed",
                                  {"drill_diameters_file": files['drill_diameters']},
-                                 {"diameters_count": len(result) if result else 0})
+                                 {"diameters": result if result else {}})
             return ('diameters', result)
         
         # Execute first batch in parallel
@@ -330,7 +330,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
         async def extract_hole_positions():
             await send_node_update(project_id, nodes[5], "running", 
                                  {"drill_positions_file": files['drill_positions'],
-                                  "diameters": len(diameters) if diameters else 0,
+                                  "diameters": diameters if diameters else {},
                                   "layer_thickness": layer_thickness})
             
             from nodes.extract_hole_diameters_and_positions_node import ExtractHolePositionsNode
@@ -349,7 +349,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             result = await loop.run_in_executor(executor, run_extract)
             await send_node_update(project_id, nodes[5], "completed",
                                  {"drill_positions_file": files['drill_positions']},
-                                 {"holes_count": len(result) if result else 0})
+                                 {"holes": result if result else []})
             return ('holes', result)
         
         # Execute node 6 after batch 1 completes
@@ -364,7 +364,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
         # Node 7: Extract Component Data (dimensions and pin diameter for each component)
         async def extract_component_data():
             await send_node_update(project_id, nodes[6], "running", 
-                                 {"tht_components_count": len(results.get('tht_components', []))})
+                                 {"tht_components": results.get('tht_components', [])})
             
             def run_extract():
                 tht_components_raw = results.get('tht_components', [])
@@ -400,15 +400,16 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             
             result = await loop.run_in_executor(executor, run_extract)
             await send_node_update(project_id, nodes[6], "completed",
-                                 {"tht_components_count": len(results.get('tht_components', []))},
-                                 {"components_processed": len(result)})
+                                 {"tht_components": results.get('tht_components', [])},
+                                 {"component_data": result})
             return ('component_data', result)
         
         # Node 8: Match Pins to Holes
         async def match_pins_to_holes():
             await send_node_update(project_id, nodes[7], "running", 
-                                 {"components": len(calculator.tht_components),
-                                  "holes": len(calculator.holes)})
+                                 {"tht_components": calculator.tht_components,
+                                  "holes": calculator.holes,
+                                  "positions": results.get('positions', {})})
             
             def run_match():
                 component_data = results.get('component_data', [])
@@ -459,14 +460,15 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             
             result = await loop.run_in_executor(executor, run_match)
             await send_node_update(project_id, nodes[7], "completed",
-                                 {"components": len(calculator.tht_components)},
-                                 {"matches_count": len(result) if result else 0})
+                                 {"tht_components": calculator.tht_components,
+                                  "holes": calculator.holes},
+                                 {"matches": result if result else []})
             return ('matches', result)
         
         # Node 9: Calculate Solder Volume
         async def calculate_solder_volume():
             await send_node_update(project_id, nodes[8], "running", 
-                                 {"matches_count": len(results.get('matches', []))})
+                                 {"matches": results.get('matches', [])})
             
             def run_calculate():
                 matches = results.get('matches', [])
@@ -474,8 +476,8 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             
             result = await loop.run_in_executor(executor, run_calculate)
             await send_node_update(project_id, nodes[8], "completed",
-                                 {"matches_count": len(results.get('matches', []))},
-                                 {"results_count": len(result) if result else 0})
+                                 {"matches": results.get('matches', [])},
+                                 {"solder_volumes": result if result else []})
             return ('solder_volumes', result)
         
         # Execute remaining nodes sequentially
@@ -514,6 +516,19 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
         raise
 
 
+def serialize_data(data: Any) -> Any:
+    """Recursively serialize data, converting dataclasses to dicts"""
+    if data is None:
+        return None
+    if is_dataclass(data):
+        return asdict(data)
+    if isinstance(data, list):
+        return [serialize_data(item) for item in data]
+    if isinstance(data, dict):
+        return {key: serialize_data(value) for key, value in data.items()}
+    return data
+
+
 async def send_node_update(project_id: str, node_name: str, status: str, 
                           input_data: Dict = None, output_data: Any = None):
     """Send node status update via WebSocket"""
@@ -521,8 +536,8 @@ async def send_node_update(project_id: str, node_name: str, status: str,
         "type": "node_update",
         "node_name": node_name,
         "status": status,
-        "input_data": input_data or {},
-        "output_data": output_data,
+        "input_data": serialize_data(input_data or {}),
+        "output_data": serialize_data(output_data),
         "timestamp": datetime.now().isoformat()
     }
     await broadcast_to_project(project_id, message)
