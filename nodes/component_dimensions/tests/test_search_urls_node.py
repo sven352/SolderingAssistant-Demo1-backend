@@ -32,9 +32,17 @@ def main():
     print("=" * 70)
     print()
 
+
+
+
+    # Load input from tht_component.json
+    input_json_path = Path(__file__).parent / "tht_component.json"
+    with open(input_json_path, "r", encoding="utf-8") as f:
+        component_data = json.load(f)
+
     input_state = {
-        "manufacturer": "Omron Electronics",
-        "part_number": "XG8T-0831",
+        "manufacturer": component_data.get("manufacturer_name", ""),
+        "part_number": component_data.get("part_number", ""),
         "search_query": "",
         "candidate_urls": [],
         "attributes": {},

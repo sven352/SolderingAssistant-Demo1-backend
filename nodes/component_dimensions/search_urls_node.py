@@ -12,20 +12,26 @@ from openai import BadRequestError  # openai>=1.x
 logger = logging.getLogger(__name__)
 
 # Prefer “real distributors” first (you can expand this list later)
+# DigiKey removed - they block bots with 403 errors
 PREFERRED_HOST_HINTS = (
-    "digikey.", "mouser.", "arrow.", "farnell.", "newark.",
+    "mouser.", "arrow.", "farnell.", "newark.",
     "rs-online.", "tme.", "distrelec.", "heilind.", "octopart."
 )
 
-# Default allowlist (local filtering). Add mouser.ch because you explicitly want it.
+# Default allowlist (local filtering)
+# DigiKey removed - they block bots with 403 errors
 DEFAULT_ALLOWED_DOMAINS = [
-    # DigiKey
-    "digikey.com",
-    "digikey.de",
-
     # Mouser
     "mouser.com",
-    # Note: mouser.ch removed due to Unicode character issues in URLs
+    "mouser.ch",
+    
+    # Other distributors
+    "arrow.com",
+    "farnell.com",
+    "newark.com",
+    "rs-online.com",
+    "tme.eu",
+    "distrelec.com",
 ]
 
 # Query params we strip to avoid duplicates
@@ -90,10 +96,6 @@ def _looks_like_product_detail(url: str) -> bool:
     host = urlparse(u).netloc.lower()
     path = urlparse(u).path.lower()
 
-    # DigiKey product detail pages
-    if "digikey." in host:
-        return DIGIKEY_DETAIL_PATH_HINT in path
-
     # Mouser product detail pages
     if "mouser." in host:
         return MOUSER_DETAIL_PATH_HINT in path
@@ -131,8 +133,6 @@ def _score_url(url: str, mpn: str) -> int:
         score += 150
 
     # Prefer product detail path patterns
-    if DIGIKEY_DETAIL_PATH_HINT in path.lower():
-        score += 150
     if MOUSER_DETAIL_PATH_HINT in path.lower():
         score += 150
 
@@ -321,7 +321,7 @@ class SearchUrlsNode:
             f"- Find the exact distributor PRODUCT DETAIL page URL for MPN: {mpn}\n"
             f"- Manufacturer: {manufacturer}\n\n"
             "Rules:\n"
-            "- Prefer DigiKey and Mouser product detail pages.\n"
+            "- Prefer Mouser and other distributor product detail pages (NOT DigiKey - they block bots).\n"
             "- Do NOT return supplier pages, category pages, search result pages, or CAD/model pages.\n"
             "- The URL MUST contain the exact MPN (case-insensitive; hyphens may be ignored).\n"
             "- Return sources normally.\n"
@@ -340,18 +340,17 @@ class SearchUrlsNode:
             logger.warning("No part_number provided; cannot search.")
             return state
 
-        # ✅ IMPORTANT: use site: constraints (this is the main fix)
+        # ✅ IMPORTANT: use site: constraints, prioritize Mouser
+        # DigiKey removed - they block bots with 403 errors
         queries = [
-            # DigiKey (US/global)
-            f'site:digikey.com "{mpn}" "{DIGIKEY_DETAIL_PATH_HINT}"',
-            # DigiKey (DE)
-            f'site:digikey.de "{mpn}" "{DIGIKEY_DETAIL_PATH_HINT}"',
-            # Mouser (global)
+            # Mouser (global) - FIRST PRIORITY
             f'site:mouser.com "{mpn}" "{MOUSER_DETAIL_PATH_HINT}"',
             # Mouser (CH)
             f'site:mouser.ch "{mpn}" "{MOUSER_DETAIL_PATH_HINT}"',
-            # Broader fallback (still tries to hint product detail)
-            f'"{mpn}" (digikey OR mouser) (productdetail OR "{DIGIKEY_DETAIL_PATH_HINT}")',
+            # Other distributors - broader search
+            f'"{mpn}" (mouser OR arrow OR farnell OR newark OR "rs-online" OR tme) productdetail',
+            # Even broader fallback for any distributor
+            f'"{mpn}" distributor product specifications',
         ]
 
         found_allowed: List[str] = []

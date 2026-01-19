@@ -20,9 +20,13 @@ load_dotenv()
 
 from langchain_openai import ChatOpenAI
 from nodes.component_dimensions.scrape_attributes_node import ScrapeAttributesNode
-
+import logging
 
 def main():
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
     print("="*70)
     print("  Manual Test: ScrapeAttributesNode")
     print("="*70)
