@@ -22,8 +22,8 @@ from nodes.identify_relevant_files_node import IdentifyRelevantFilesNode
 
 
 # Configuration - Update this path to your project
-PROJECT_DIR = Path(r"C:\Users\was\Documents\SIPBB\Flexi-THT\2512_008_02_Pogo_Pin_v1.01")
-
+# PROJECT_DIR = Path(r"C:\Users\was\Documents\SIPBB\Flexi-THT\2512_008_02_Pogo_Pin_v1.01")
+PROJECT_DIR = Path(r"C:\Users\was\Documents\SIPBB\Flexi-THT\2512_008_01_Charging_Case_v2.04")
 
 def main():
     print("="*70)

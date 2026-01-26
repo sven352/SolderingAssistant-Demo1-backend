@@ -239,9 +239,9 @@ def _extract_pairs_from_text_fallback(soup: BeautifulSoup) -> List[Tuple[str, st
 
     return pairs
 
-def _extract_target_attributes_from_html(html: str) -> Dict[str, str]:
+def _extract_all_attributes_from_html(html: str) -> Dict[str, str]:
     """
-    Parse HTML and extract ONLY the target attributes if present.
+    Parse HTML and extract ALL attributes found.
     Uses JSON-LD + tables + dl + common div patterns + text fallback.
     """
     soup = BeautifulSoup(html, "html.parser")
@@ -256,18 +256,15 @@ def _extract_target_attributes_from_html(html: str) -> Dict[str, str]:
     pairs.extend(_extract_pairs_from_text_fallback(soup))
 
     for raw_k, raw_v in pairs:
+        # Try to map to canonical name if it's a known target attribute
         target = _match_target_key(raw_k)
-        if not target:
-            continue
-
+        key_to_use = target if target else _clean_text(raw_k)
+        
         val = _normalize_val(raw_v)
-        if val and target not in found:
-            found[target] = val
+        if val and key_to_use and key_to_use not in found:
+            found[key_to_use] = val
 
-        if len(found) == len(TARGET_ATTRS):
-            break
-
-    return {k: v for k, v in found.items() if k in TARGET_ATTRS and v}
+    return {k: v for k, v in found.items() if k and v}
 
 # ---------------------------------------------------------------------
 # HTTP fetching with Cloudflare-friendly fallbacks
@@ -426,23 +423,18 @@ def _fetch_html(url: str, timeout: int = 25) -> Optional[str]:
 def _merge_found(base: Dict[str, str], new: Dict[str, str]) -> Dict[str, str]:
     out = dict(base)
     for k, v in new.items():
-        if k in TARGET_ATTRS and k not in out and v:
+        if k not in out and v:
             out[k] = v
     return out
 
-def _all_found(found: Dict[str, str]) -> bool:
-    return all(k in found and found[k] for k in TARGET_ATTRS)
+# Removed _all_found function since we now collect all attributes
 
 class ScrapeAttributesNode:
     """
     Tries candidate URLs in order (up to 3).
-    Extracts ONLY:
-      - Pitch - Mating
-      - Number of Positions
-      - Number of Rows
-      - Row Spacing - Mating
-
-    Stops early if all 4 are found.
+    Extracts ALL available attributes from the web pages.
+    
+    No longer limited to specific target attributes - collects all key-value pairs found.
     """
 
     def __init__(self, llm=None):
@@ -469,24 +461,20 @@ class ScrapeAttributesNode:
                     logger.warning("No HTML fetched from URL #%d: %s", idx, url)
                     continue
 
-                found_here = _extract_target_attributes_from_html(html)
+                found_here = _extract_all_attributes_from_html(html)
                 state["attributes"] = _merge_found(state["attributes"], found_here)
 
                 logger.info(
-                    "After URL #%d: found %d/%d target attributes: %s",
+                    "After URL #%d: found %d total attributes: %s",
                     idx,
                     len(state["attributes"]),
-                    len(TARGET_ATTRS),
-                    sorted(state["attributes"].keys()),
+                    sorted(state["attributes"].keys())[:10] + (["..."] if len(state["attributes"]) > 10 else []),
                 )
-
-                if _all_found(state["attributes"]):
-                    logger.info("All target attributes found. Stopping.")
-                    break
 
             except Exception as e:
                 logger.warning("Failed scraping URL #%d (%s): %s", idx, url, str(e))
                 continue
 
-        state["attributes"] = {k: v for k, v in state["attributes"].items() if k in TARGET_ATTRS and v}
+        # Keep all valid attributes
+        state["attributes"] = {k: v for k, v in state["attributes"].items() if k and v}
         return state

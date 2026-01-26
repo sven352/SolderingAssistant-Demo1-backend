@@ -99,7 +99,7 @@ def main():
     print(f"   Tools used: {', '.join(sorted(tools_used))}")
     
     print(f"   Sample (first 5):")
-    for i, hole in enumerate(result[:5], 1):
+    for i, hole in enumerate(result, 1):
         print(f"   {i}. Tool={hole.tool_id}, X={hole.x:.4f}mm, Y={hole.y:.4f}mm, Diameter={hole.diameter}mm, Layer Thickness={hole.layer_thickness}mm, Original={hole.original_cord_value}")
     print()
     

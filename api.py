@@ -28,25 +28,36 @@ app = FastAPI()
 # Allow your frontend and LangFlow to call the API
 origins = [
     "http://localhost:5173",  # Vite frontend
+    "http://127.0.0.1:5173",  # Vite frontend (alternative address)
     "http://localhost:3000",  # LangFlow UI (if it calls backend)
+    "http://127.0.0.1:3000",  # LangFlow UI (alternative address)
 ]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
 # Store active WebSocket connections
 active_connections: Dict[str, List[WebSocket]] = {}
 
-# Store active WebSocket connections
-active_connections: Dict[str, List[WebSocket]] = {}
-
 # Thread pool for running synchronous code
 executor = ThreadPoolExecutor(max_workers=4)
+
+
+@app.get("/health")
+async def health_check():
+    """Simple health check endpoint to test CORS"""
+    return {"status": "ok", "message": "Backend is running"}
+
+
+@app.options("/upload-project")
+async def upload_project_options():
+    """Handle preflight OPTIONS request for upload-project"""
+    return {"message": "OK"}
 
 
 class NodeStatus(BaseModel):
