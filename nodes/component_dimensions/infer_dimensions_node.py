@@ -61,7 +61,7 @@ class InferDimensionsNode:
                 "if NumRows > 1, Width = RowSpacing * NumRows; "
                 "if NumRows == 1, Width = RowSpacing; "
                 "Length = Pitch * (NumPos/NumRows). "
-                "Return only a dictionary in the format "
+                "Return the result as a JSON dictionary in the format "
                 "{'width': '<value>', 'length': '<value>', 'width_explanation': '<explanation>', 'length_explanation': '<explanation>'} "
                 "with units (e.g., {'width': '10mm', 'length': '20mm', 'width_explanation': 'Calculated from Number of Positions and Pitch', "
                 "'length_explanation': 'Based on Overall Contact Length'}) if inference is possible, or "

@@ -4,6 +4,7 @@ import logging
 import re
 from typing import Dict, Any, List
 from langchain_openai import ChatOpenAI
+from duckduckgo_search import DDGS
 
 logger = logging.getLogger(__name__)
 
@@ -68,40 +69,35 @@ class WebSearchNode:
         
         # Try each strategy until we find PDF URLs
         all_urls = []
+        all_results = []
+        
         for i, query in enumerate(strategies, 1):
             logger.info(f"Strategy {i}/{len(strategies)}: {query}")
             
             try:
-                # Perform web search
-                response = self.llm.invoke(
-                    f"Perform a web search for: {query}\n\n"
-                    "CRITICAL: Prioritize finding direct PDF datasheet URLs.\n"
-                    "Return a comma-separated list of up to 5 URLs that are most likely "
-                    "to be PDF datasheets or pages containing datasheet download links.\n"
-                    "Format: https://example.com/file.pdf, https://example2.com/datasheet\n"
-                    "Return ONLY URLs, no additional text.",
-                    tools=[{"type": "web_search"}]
-                )
+                # Perform REAL web search using DuckDuckGo
+                with DDGS() as ddgs:
+                    search_results = list(ddgs.text(query, max_results=10))
                 
-                # Extract text content
-                if isinstance(response.content, list):
-                    text_content = " ".join(
-                        item.get("text", "")
-                        for item in response.content
-                        if isinstance(item, dict) and "text" in item
-                    )
-                else:
-                    text_content = str(response.content).strip() if response.content else ""
+                logger.info(f"DuckDuckGo returned {len(search_results)} results")
                 
-                logger.debug(f"Search response: {text_content}")
-                
-                # Extract URLs from response
-                urls = self._extract_urls(text_content)
-                all_urls.extend(urls)
+                # Extract URLs and metadata
+                for result in search_results:
+                    url = result.get('href', '')
+                    title = result.get('title', '')
+                    snippet = result.get('body', '')
+                    
+                    if url:
+                        all_urls.append(url)
+                        all_results.append({
+                            'url': url,
+                            'title': title,
+                            'snippet': snippet
+                        })
                 
                 # Count PDF URLs found
                 pdf_urls = [url for url in all_urls if url.lower().endswith('.pdf')]
-                logger.info(f"Found {len(urls)} URLs ({len(pdf_urls)} PDFs)")
+                logger.info(f"Found {len(all_urls)} URLs total ({len(pdf_urls)} PDFs)")
                 
                 # If we found PDFs, we can stop
                 if len(pdf_urls) >= 2:
@@ -117,13 +113,16 @@ class WebSearchNode:
         pdf_urls = [url for url in unique_urls if self._is_pdf_url(url)]
         page_urls = [url for url in unique_urls if not self._is_pdf_url(url)]
         
+        # Use LLM to rank and filter the real search results
+        if all_results:
+            ranked_results = self._rank_results_with_llm(all_results, manufacturer, part_number)
+            pdf_urls = [r['url'] for r in ranked_results if self._is_pdf_url(r['url'])][:5]
+            page_urls = [r['url'] for r in ranked_results if not self._is_pdf_url(r['url'])][:5]
+        
         # Store results (prioritize PDFs)
         state['candidate_pdf_urls'] = pdf_urls[:5]
         state['candidate_page_urls'] = page_urls[:5]
-        state['search_results'] = [
-            {'url': url, 'title': '', 'snippet': ''} 
-            for url in unique_urls[:10]
-        ]
+        state['search_results'] = all_results[:10]  # Use real search results
         
         # Update feedback
         if pdf_urls:
@@ -136,8 +135,70 @@ class WebSearchNode:
         
         return state
     
+    def _rank_results_with_llm(self, results: List[Dict], manufacturer: str, part_number: str) -> List[Dict]:
+        """Use LLM to rank and filter search results for relevance.
+        
+        Args:
+            results: List of search results with url, title, snippet
+            manufacturer: Component manufacturer name
+            part_number: Component part number
+            
+        Returns:
+            Ranked list of results (most relevant first)
+        """
+        try:
+            # Format results for LLM analysis
+            results_text = ""
+            for i, result in enumerate(results, 1):
+                results_text += f"{i}. {result['title']}\n   URL: {result['url']}\n   Snippet: {result['snippet'][:200]}...\n\n"
+            
+            prompt = f"""Analyze these search results for finding a datasheet for {manufacturer} {part_number}.
+Rank them by relevance for finding component datasheets/specifications.
+
+Search Results:
+{results_text}
+
+Return ONLY a comma-separated list of the result numbers (1-{len(results)}) in order of relevance (most relevant first).
+Prioritize:
+1. Direct PDF datasheets
+2. Mouser, DigiKey, official manufacturer pages
+3. URLs containing the exact part number
+4. URLs with "datasheet" or "specifications"
+
+Example output: 3,1,7,2"""
+            
+            response = self.llm.invoke(prompt)
+            response_text = str(response.content).strip()
+            
+            # Parse the ranking
+            try:
+                rankings = [int(x.strip()) - 1 for x in response_text.split(',') if x.strip().isdigit()]
+                ranked_results = []
+                
+                # Add results in ranked order
+                for idx in rankings:
+                    if 0 <= idx < len(results):
+                        ranked_results.append(results[idx])
+                
+                # Add any missed results at the end
+                added_indices = set(rankings)
+                for i, result in enumerate(results):
+                    if i not in added_indices:
+                        ranked_results.append(result)
+                
+                logger.info(f"LLM ranked {len(ranked_results)} results")
+                return ranked_results
+                
+            except Exception as e:
+                logger.warning(f"Could not parse LLM ranking: {e}")
+                return results
+                
+        except Exception as e:
+            logger.warning(f"LLM ranking failed: {e}")
+            return results
+    
     def _extract_urls(self, text: str) -> List[str]:
-        """Extract URLs from text response.
+        """Extract URLs from text response (kept for compatibility).
         
         Args:
             text: Text containing URLs
@@ -145,20 +206,14 @@ class WebSearchNode:
         Returns:
             List of extracted URLs
         """
-        # Method 1: Split by comma (if formatted as requested)
-        urls = []
-        if ',' in text:
-            parts = [p.strip() for p in text.split(',')]
-            urls.extend([p for p in parts if p.startswith('http')])
-        
-        # Method 2: Regex pattern for URLs
+        # This method is now mainly for backward compatibility
+        # The real search uses direct URL extraction from API results
         url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+(?:\.pdf|[^\s<>"{}|\\^`\[\]]*)'
         found_urls = re.findall(url_pattern, text)
-        urls.extend(found_urls)
         
         # Clean URLs (remove trailing punctuation)
         cleaned_urls = []
-        for url in urls:
+        for url in found_urls:
             url = re.sub(r'[,;:)\]]+$', '', url)  # Remove trailing punctuation
             if url and url.startswith('http'):
                 cleaned_urls.append(url)

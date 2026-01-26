@@ -9,9 +9,10 @@ import shutil
 import asyncio
 import json
 import logging
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
+from enum import Enum
 import functools
 from dataclasses import asdict, is_dataclass
 
@@ -68,6 +69,38 @@ class NodeStatus(BaseModel):
     error_message: str = None
     start_time: str = None
     end_time: str = None
+
+
+class ExecutionMode(str, Enum):
+    AUTOMATIC = "automatic"  # Execute all nodes automatically
+    STEP_BY_STEP = "step_by_step"  # Execute nodes one by one
+
+
+class WorkflowState(BaseModel):
+    project_id: str
+    mode: ExecutionMode = ExecutionMode.AUTOMATIC
+    nodes: List[str] = []
+    current_node_index: int = 0
+    results: Dict[str, Any] = {}
+    calculator: Optional[Any] = None  # Will store THTSolderCalculator instance
+    node_dependencies: Dict[str, List[str]] = {}
+    
+    class Config:
+        arbitrary_types_allowed = True
+
+
+class ExecuteNodeRequest(BaseModel):
+    project_id: str
+    node_name: str
+
+
+class SetExecutionModeRequest(BaseModel):
+    project_id: str
+    mode: ExecutionMode
+
+
+# Store workflow states per project (after WorkflowState class is defined)
+workflow_states: Dict[str, WorkflowState] = {}
 
 
 async def broadcast_to_project(project_id: str, message: dict):
@@ -176,10 +209,546 @@ async def run_solder_analysis(payload: RunSolderAnalysisRequest):
     }
 
 
+@app.get("/workflow-state/{project_id}")
+async def get_workflow_state(project_id: str):
+    """Get the current workflow state for a project"""
+    if project_id not in workflow_states:
+        raise HTTPException(status_code=404, detail="Project not found or workflow not initialized")
+    
+    state = workflow_states[project_id]
+    return {
+        "project_id": project_id,
+        "mode": state.mode,
+        "nodes": state.nodes,
+        "current_node_index": state.current_node_index,
+        "completed_nodes": [node for i, node in enumerate(state.nodes) if i < state.current_node_index],
+        "next_node": state.nodes[state.current_node_index] if state.current_node_index < len(state.nodes) else None
+    }
+
+
+@app.post("/set-execution-mode")
+async def set_execution_mode(payload: SetExecutionModeRequest):
+    """Set the execution mode for a project (automatic or step-by-step)"""
+    project_id = payload.project_id
+    
+    if project_id not in workflow_states:
+        # Initialize workflow state if it doesn't exist
+        # Note: We don't check if project directory exists yet because user might set mode before upload
+        nodes = [
+            "IdentifyRelevantFiles",
+            "ExtractTHTComponents", 
+            "ExtractComponentPositions",
+            "ExtractLayerThickness",
+            "ExtractHoleDiameters",
+            "ExtractHolePositions",
+            "SearchUrls",
+            "ScrapeAttributes", 
+            "InferDimensions",
+            "WebSearch",
+            "ScrapePdf",
+            "PinDiameterFromImage",
+            "MatchPinsToHoles",
+            "CalculateSolderVolume"
+        ]
+        
+        workflow_states[project_id] = WorkflowState(
+            project_id=project_id,
+            nodes=nodes,
+            mode=payload.mode,  # Use the requested mode
+            node_dependencies=get_node_dependencies()
+        )
+        logger.info(f"Created new workflow state for project {project_id} with mode {payload.mode}")
+    else:
+        # Update existing workflow state mode
+        workflow_states[project_id].mode = payload.mode
+        logger.info(f"Updated workflow state for project {project_id} to mode {payload.mode}")
+    
+    # Broadcast mode change to connected clients
+    await broadcast_to_project(project_id, {
+        "type": "execution_mode_changed",
+        "mode": payload.mode.value
+    })
+    
+    return {"project_id": project_id, "mode": payload.mode}
+
+
+@app.post("/execute-node")
+async def execute_node(payload: ExecuteNodeRequest):
+    """Execute a specific node in the workflow"""
+    project_id = payload.project_id
+    node_name = payload.node_name
+    
+    if project_id not in workflow_states:
+        raise HTTPException(status_code=404, detail="Workflow not initialized for this project")
+    
+    state = workflow_states[project_id]
+    
+    if node_name not in state.nodes:
+        raise HTTPException(status_code=400, detail=f"Unknown node: {node_name}")
+    
+    # Check if dependencies are satisfied
+    if not await check_node_dependencies(project_id, node_name):
+        raise HTTPException(status_code=400, detail=f"Dependencies not satisfied for node: {node_name}")
+    
+    # Execute the node
+    asyncio.create_task(execute_single_node(project_id, node_name))
+    
+    return {
+        "project_id": project_id,
+        "node_name": node_name,
+        "status": "started",
+        "message": f"Execution of {node_name} started"
+    }
+
+
+@app.post("/execute-next-node")
+async def execute_next_node(request: dict):
+    """Execute the next node in the workflow sequence"""
+    project_id = request.get("project_id")
+    
+    if not project_id or project_id not in workflow_states:
+        raise HTTPException(status_code=404, detail="Workflow not initialized for this project")
+    
+    state = workflow_states[project_id]
+    
+    if state.current_node_index >= len(state.nodes):
+        return {
+            "project_id": project_id,
+            "status": "complete",
+            "message": "All nodes have been executed"
+        }
+    
+    next_node = state.nodes[state.current_node_index]
+    
+    # Execute the next node
+    asyncio.create_task(execute_single_node(project_id, next_node))
+    
+    return {
+        "project_id": project_id,
+        "node_name": next_node,
+        "status": "started",
+        "message": f"Execution of {next_node} started"
+    }
+
+
+@app.post("/reset-workflow")
+async def reset_workflow(request: dict):
+    """Reset the workflow state for a project"""
+    project_id = request.get("project_id")
+    
+    if not project_id:
+        raise HTTPException(status_code=400, detail="project_id is required")
+    
+    project_dir = PROJECTS_DIR / project_id
+    if not project_dir.exists():
+        raise HTTPException(status_code=404, detail="Unknown project_id")
+    
+    # Reset workflow state
+    nodes = [
+        "IdentifyRelevantFiles",
+        "ExtractTHTComponents",
+        "ExtractComponentPositions", 
+        "ExtractLayerThickness",
+        "ExtractHoleDiameters",
+        "ExtractHolePositions",
+        "SearchUrls",
+        "ScrapeAttributes",
+        "InferDimensions",
+        "WebSearch", 
+        "ScrapePdf",
+        "PinDiameterFromImage",
+        "MatchPinsToHoles",
+        "CalculateSolderVolume"
+    ]
+    
+    workflow_states[project_id] = WorkflowState(
+        project_id=project_id,
+        nodes=nodes,
+        mode=workflow_states.get(project_id, WorkflowState(project_id=project_id)).mode,
+        node_dependencies=get_node_dependencies()
+    )
+    
+    # Broadcast reset to connected clients
+    await broadcast_to_project(project_id, {
+        "type": "workflow_reset",
+        "nodes": nodes
+    })
+    
+    return {
+        "project_id": project_id,
+        "status": "reset",
+        "message": "Workflow has been reset"
+    }
+
+
+def get_node_dependencies() -> Dict[str, List[str]]:
+    """Define node dependencies for the workflow"""
+    return {
+        "IdentifyRelevantFiles": [],
+        "ExtractTHTComponents": ["IdentifyRelevantFiles"],
+        "ExtractComponentPositions": ["IdentifyRelevantFiles"],
+        "ExtractLayerThickness": ["IdentifyRelevantFiles"],
+        "ExtractHoleDiameters": ["IdentifyRelevantFiles"],
+        "ExtractHolePositions": ["ExtractLayerThickness", "ExtractHoleDiameters"],
+        "SearchUrls": ["ExtractTHTComponents"],
+        "ScrapeAttributes": ["SearchUrls"],
+        "InferDimensions": ["ScrapeAttributes"],
+        "WebSearch": ["ExtractTHTComponents"],
+        "ScrapePdf": ["WebSearch"],
+        "PinDiameterFromImage": ["ScrapePdf"],
+        "MatchPinsToHoles": ["ExtractHolePositions", "ExtractComponentPositions", "InferDimensions", "PinDiameterFromImage"],
+        "CalculateSolderVolume": ["MatchPinsToHoles"]
+    }
+
+
+async def check_node_dependencies(project_id: str, node_name: str) -> bool:
+    """Check if all dependencies for a node are satisfied"""
+    if project_id not in workflow_states:
+        return False
+    
+    state = workflow_states[project_id]
+    dependencies = state.node_dependencies.get(node_name, [])
+    
+    logger.info(f"Checking dependencies for {node_name}: {dependencies}")
+    
+    # Check if all dependencies have been completed by looking at results
+    for dep in dependencies:
+        # Check if dependency has results (meaning it was completed)
+        dep_key = get_result_key_for_node(dep)
+        if dep_key not in state.results:
+            logger.info(f"Dependency {dep} not satisfied - no results found for key {dep_key}")
+            return False
+    
+    logger.info(f"All dependencies satisfied for {node_name}")
+    return True
+
+
+def get_result_key_for_node(node_name: str) -> str:
+    """Get the result key that a node stores its output under"""
+    result_key_mapping = {
+        "IdentifyRelevantFiles": "files",
+        "ExtractTHTComponents": "tht_components", 
+        "ExtractComponentPositions": "positions",
+        "ExtractLayerThickness": "layer_thickness",
+        "ExtractHoleDiameters": "diameters",
+        "ExtractHolePositions": "holes",
+        "SearchUrls": "url_search_results",
+        "ScrapeAttributes": "attribute_results",
+        "InferDimensions": "dimension_results", 
+        "WebSearch": "web_search_results",
+        "ScrapePdf": "pdf_scrape_results",
+        "PinDiameterFromImage": "pin_diameter_results",
+        "MatchPinsToHoles": "matches",
+        "CalculateSolderVolume": "final_results"
+    }
+    return result_key_mapping.get(node_name, node_name.lower())
+
+
+async def execute_single_node(project_id: str, node_name: str):
+    """Execute a single node in the workflow"""
+    if project_id not in workflow_states:
+        logger.error(f"No workflow state found for project {project_id}")
+        return
+    
+    state = workflow_states[project_id]
+    
+    # Initialize calculator if not already done
+    if state.calculator is None:
+        project_dir = PROJECTS_DIR / project_id
+        state.calculator = THTSolderCalculator(str(project_dir))
+    
+    calculator = state.calculator
+    loop = asyncio.get_event_loop()
+    
+    try:
+        await send_node_update(project_id, node_name, "running", {})
+        
+        # Execute the specific node
+        if node_name == "IdentifyRelevantFiles":
+            result = await loop.run_in_executor(executor, calculator.identify_files_node)
+            state.results["files"] = result
+            await send_node_update(project_id, node_name, "completed", {}, {"files": result})
+            
+        elif node_name == "ExtractTHTComponents":
+            files = state.results.get("files", {})
+            bom_file = files.get('bom')
+            if not bom_file:
+                raise ValueError("BOM file not found. Run IdentifyRelevantFiles first.")
+            result = await loop.run_in_executor(executor, calculator.extract_tht_components_node, bom_file)
+            state.results["tht_components"] = result
+            await send_node_update(project_id, node_name, "completed", {"bom_file": bom_file}, {"tht_components": result})
+            
+        elif node_name == "ExtractComponentPositions":
+            files = state.results.get("files", {})
+            pick_place_file = files.get('pick_and_place')
+            if not pick_place_file:
+                raise ValueError("Pick and place file not found. Run IdentifyRelevantFiles first.")
+            result = await loop.run_in_executor(executor, calculator.extract_positions_node, pick_place_file)
+            state.results["positions"] = result
+            await send_node_update(project_id, node_name, "completed", {"pick_place_file": pick_place_file}, {"positions": result})
+            
+        elif node_name == "ExtractLayerThickness":
+            files = state.results.get("files", {})
+            layer_stack_file = files.get('layer_stack')
+            if not layer_stack_file:
+                raise ValueError("Layer stack file not found. Run IdentifyRelevantFiles first.")
+            result = await loop.run_in_executor(executor, calculator.extract_layer_thickness_node, layer_stack_file)
+            calculator.layer_thickness = result
+            state.results["layer_thickness"] = result
+            await send_node_update(project_id, node_name, "completed", {"layer_stack_file": layer_stack_file}, {"layer_thickness": result})
+            
+        elif node_name == "ExtractHoleDiameters":
+            files = state.results.get("files", {})
+            drill_diameters_file = files.get('drill_diameters')
+            if not drill_diameters_file:
+                raise ValueError("Drill diameters file not found. Run IdentifyRelevantFiles first.")
+            result = await loop.run_in_executor(executor, calculator.extract_hole_diameters_node, drill_diameters_file)
+            state.results["diameters"] = result
+            await send_node_update(project_id, node_name, "completed", {"drill_diameters_file": drill_diameters_file}, {"diameters": result})
+            
+        elif node_name == "ExtractHolePositions":
+            files = state.results.get("files", {})
+            drill_positions_file = files.get('drill_positions')
+            diameters = state.results.get("diameters", {})
+            layer_thickness = state.results.get("layer_thickness", 1.6)
+            
+            if not drill_positions_file:
+                raise ValueError("Drill positions file not found. Run IdentifyRelevantFiles first.")
+            
+            from nodes.extract_hole_diameters_and_positions_node import ExtractHolePositionsNode
+            
+            def run_extract():
+                hole_positions_node = ExtractHolePositionsNode(
+                    project_dir=Path(calculator.project_dir),
+                    llm_json=calculator.llm_json,
+                    layer_thickness=layer_thickness
+                )
+                return hole_positions_node(drill_positions_file, diameters)
+            
+            result = await loop.run_in_executor(executor, run_extract)
+            calculator.holes = result
+            state.results["holes"] = result
+            await send_node_update(project_id, node_name, "completed", 
+                                 {"drill_positions_file": drill_positions_file}, {"holes": result})
+        
+        # Add other node implementations here as needed...
+        elif node_name == "SearchUrls":
+            # Component dimensions workflow - Step 1
+            tht_components = state.results.get("tht_components", [])
+            if not tht_components:
+                raise ValueError("THT components not found. Run ExtractTHTComponents first.")
+            
+            from nodes.component_dimensions.search_urls_node import SearchUrlsNode
+            search_node = SearchUrlsNode(model="gpt-4o")
+            
+            search_results = {}
+            for component in tht_components:
+                ref_id = component.get('ref_id')
+                manufacturer = component.get('manufacturer_name', 'Unknown')  # Fixed key name
+                part_number = component.get('manufacturer_part_number', 'Unknown')
+                
+                # Initialize state for this component
+                search_state = {
+                    "manufacturer": manufacturer,
+                    "part_number": part_number,
+                    "search_query": "",
+                    "candidate_urls": []
+                }
+                
+                result_state = await loop.run_in_executor(executor, search_node.execute, search_state)
+                search_results[ref_id] = result_state
+            
+            state.results["url_search_results"] = search_results
+            await send_node_update(project_id, node_name, "completed", {"components": len(tht_components)}, {"url_search_results": search_results})
+            
+        elif node_name == "ScrapeAttributes":
+            # Component dimensions workflow - Step 2
+            url_search_results = state.results.get("url_search_results", {})
+            if not url_search_results:
+                raise ValueError("URL search results not found. Run SearchUrls first.")
+                
+            from nodes.component_dimensions.scrape_attributes_node import ScrapeAttributesNode
+            scrape_node = ScrapeAttributesNode(calculator.llm)
+            
+            attribute_results = {}
+            for ref_id, search_state in url_search_results.items():
+                if search_state.get('candidate_urls'):
+                    result_state = await loop.run_in_executor(executor, scrape_node.execute, search_state)
+                    attribute_results[ref_id] = result_state
+                else:
+                    # No URLs found, create empty result
+                    attribute_results[ref_id] = {**search_state, "attributes": {}}
+            
+            state.results["attribute_results"] = attribute_results
+            await send_node_update(project_id, node_name, "completed", {"processed_components": len(attribute_results)}, {"attribute_results": attribute_results})
+            
+        elif node_name == "InferDimensions":
+            # Component dimensions workflow - Step 3
+            attribute_results = state.results.get("attribute_results", {})
+            if not attribute_results:
+                raise ValueError("Attribute results not found. Run ScrapeAttributes first.")
+                
+            from nodes.component_dimensions.infer_dimensions_node import InferDimensionsNode
+            infer_node = InferDimensionsNode(calculator.llm)
+            
+            dimension_results = {}
+            for ref_id, attr_state in attribute_results.items():
+                result_state = await loop.run_in_executor(executor, infer_node.execute, attr_state)
+                dimension_results[ref_id] = result_state
+            
+            state.results["dimension_results"] = dimension_results
+            await send_node_update(project_id, node_name, "completed", {"processed_components": len(dimension_results)}, {"dimension_results": dimension_results})
+            
+        elif node_name == "WebSearch":
+            # Pin diameter workflow - Step 1
+            tht_components = state.results.get("tht_components", [])
+            if not tht_components:
+                raise ValueError("THT components not found. Run ExtractTHTComponents first.")
+                
+            from nodes.pin_diameter.web_search_node import WebSearchNode
+            web_search_node = WebSearchNode(calculator.llm)
+            
+            web_search_results = {}
+            for component in tht_components:
+                ref_id = component.get('ref_id')
+                manufacturer = component.get('manufacturer_name', 'Unknown')  # Fixed key name
+                part_number = component.get('manufacturer_part_number', 'Unknown')
+                
+                # Initialize state for pin diameter workflow
+                search_state = {
+                    "ref_id": ref_id,
+                    "manufacturer_name": manufacturer,
+                    "manufacturer_part_number": part_number,
+                    "retry_count": 0,
+                    "max_retries": 2,
+                    "candidate_pdf_urls": [],
+                    "search_results": []
+                }
+                
+                result_state = await loop.run_in_executor(executor, web_search_node.execute, search_state)
+                web_search_results[ref_id] = result_state
+            
+            state.results["web_search_results"] = web_search_results
+            await send_node_update(project_id, node_name, "completed", {"components": len(tht_components)}, {"web_search_results": web_search_results})
+            
+        elif node_name == "ScrapePdf":
+            # Pin diameter workflow - Step 2
+            web_search_results = state.results.get("web_search_results", {})
+            if not web_search_results:
+                raise ValueError("Web search results not found. Run WebSearch first.")
+                
+            from nodes.pin_diameter.scrape_pdf_node import ScrapePdfNode
+            pdf_scrape_node = ScrapePdfNode(calculator.llm, str(calculator.project_dir / "pdf_images"))
+            
+            pdf_results = {}
+            for ref_id, search_state in web_search_results.items():
+                result_state = await loop.run_in_executor(executor, pdf_scrape_node.execute, search_state)
+                pdf_results[ref_id] = result_state
+            
+            state.results["pdf_scrape_results"] = pdf_results
+            await send_node_update(project_id, node_name, "completed", {"processed_components": len(pdf_results)}, {"pdf_scrape_results": pdf_results})
+            
+        elif node_name == "PinDiameterFromImage":
+            # Pin diameter workflow - Step 3
+            pdf_results = state.results.get("pdf_scrape_results", {})
+            if not pdf_results:
+                raise ValueError("PDF results not found. Run ScrapePdf first.")
+                
+            from nodes.pin_diameter.pin_diameter_from_image_node import PinDiameterFromImageNode
+            extract_node = PinDiameterFromImageNode(calculator.llm, calculator.llm_vision)
+            
+            pin_diameter_results = {}
+            for ref_id, pdf_state in pdf_results.items():
+                result_state = await loop.run_in_executor(executor, extract_node.execute, pdf_state)
+                pin_diameter_results[ref_id] = result_state
+            
+            state.results["pin_diameter_results"] = pin_diameter_results
+            await send_node_update(project_id, node_name, "completed", {"processed_components": len(pin_diameter_results)}, {"pin_diameter_results": pin_diameter_results})
+            
+        elif node_name == "MatchPinsToHoles":
+            # Get required data
+            tht_components = state.results.get("tht_components", [])
+            positions = state.results.get("positions", {})
+            holes = state.results.get("holes", {})
+            dimension_results = state.results.get("dimension_results", {})
+            pin_diameter_results = state.results.get("pin_diameter_results", {})
+            
+            if not all([tht_components, holes]):
+                raise ValueError("Missing required data. Ensure previous nodes have completed successfully.")
+            
+            # Format data for match_pins_node
+            component_width_and_length_results = None
+            pin_diameter_list = []
+            
+            for component in tht_components:
+                ref_id = component.get('ref_id')
+                
+                # Get dimensions
+                dims = dimension_results.get(ref_id, {}).get('dimensions', {})
+                width = dims.get('width', 5.0)  # Default values
+                length = dims.get('length', 5.0)
+                
+                # Get pin diameter
+                pin_data = pin_diameter_results.get(ref_id, {})
+                pin_diameter = pin_data.get('pin_diameter', 0.5)  # Default value
+                
+                if component_width_and_length_results is None:
+                    component_width_and_length_results = {"width": width, "length": length}
+                
+                pin_diameter_list.append({
+                    "ref_id": ref_id,
+                    "pin_diameter": pin_diameter
+                })
+            
+            result = await loop.run_in_executor(executor, calculator.match_pins_node, 
+                                             tht_components, holes, positions, 
+                                             component_width_and_length_results, pin_diameter_list)
+            state.results["matches"] = result
+            await send_node_update(project_id, node_name, "completed", 
+                                 {"components": len(tht_components)}, {"matches": result})
+            
+        elif node_name == "CalculateSolderVolume":
+            # Final calculation step
+            matches = state.results.get("matches", [])
+            if not matches:
+                raise ValueError("Pin-to-hole matches not found. Run MatchPinsToHoles first.")
+                
+            result = await loop.run_in_executor(executor, calculator.calculate_volume_node, matches)
+            state.results["final_results"] = result
+            await send_node_update(project_id, node_name, "completed", 
+                                 {"matches": len(matches)}, {"final_results": result})
+        else:
+            # For nodes not yet implemented in single execution
+            raise ValueError(f"Single execution not yet implemented for node: {node_name}")
+        
+        # Update node index if executing in sequence
+        node_index = state.nodes.index(node_name)
+        logger.info(f"Node {node_name} completed. Node index: {node_index}, Current index: {state.current_node_index}")
+        if node_index == state.current_node_index:
+            state.current_node_index += 1
+            logger.info(f"Updated current_node_index to: {state.current_node_index}")
+        
+        # Broadcast state update
+        await broadcast_to_project(project_id, {
+            "type": "workflow_state_updated",
+            "current_node_index": state.current_node_index,
+            "completed_nodes": [node for i, node in enumerate(state.nodes) if i < state.current_node_index]
+        })
+        
+    except Exception as e:
+        logger.error(f"Error executing node {node_name}: {e}")
+        await send_node_update(project_id, node_name, "error", {}, None)
+        await broadcast_to_project(project_id, {
+            "type": "node_error",
+            "node_name": node_name,
+            "error": str(e)
+        })
+
+
 async def execute_analysis_workflow(project_id: str, project_dir: str):
     """Execute the analysis workflow with real-time updates"""
     
-    # Define the workflow nodes - matches refactored calculator
+    # Define the workflow nodes - includes subdivided component data extraction
     nodes = [
         "IdentifyRelevantFiles",
         "ExtractTHTComponents",
@@ -187,21 +756,55 @@ async def execute_analysis_workflow(project_id: str, project_dir: str):
         "ExtractLayerThickness",
         "ExtractHoleDiameters",
         "ExtractHolePositions",
-        "ExtractComponentData",
+        "SearchUrls",
+        "ScrapeAttributes",
+        "InferDimensions",
+        "WebSearch",
+        "ScrapePdf",
+        "PinDiameterFromImage",
         "MatchPinsToHoles",
         "CalculateSolderVolume"
     ]
+    
+    # Initialize workflow state if not already present
+    if project_id not in workflow_states:
+        workflow_states[project_id] = WorkflowState(
+            project_id=project_id,
+            nodes=nodes,
+            mode=ExecutionMode.AUTOMATIC,  # Default to automatic mode
+            node_dependencies=get_node_dependencies()
+        )
+    else:
+        # Update nodes list if workflow state already exists
+        workflow_states[project_id].nodes = nodes
+        workflow_states[project_id].node_dependencies = get_node_dependencies()
+    
+    state = workflow_states[project_id]
+    
+    logger.info(f"Starting workflow for project {project_id} in mode: {state.mode}")
     
     try:
         # Initialize all nodes as pending
         await broadcast_to_project(project_id, {
             "type": "workflow_start",
-            "nodes": nodes
+            "nodes": nodes,
+            "mode": state.mode.value
         })
         
         calculator = THTSolderCalculator(project_dir)
+        state.calculator = calculator  # Store calculator in state
         
-        # Execute workflow with tracking (only first node for now)
+        # Check execution mode
+        if state.mode == ExecutionMode.STEP_BY_STEP:
+            logger.info(f"Step-by-step mode detected for project {project_id}, waiting for user input")
+            # In step-by-step mode, wait for user to trigger node execution
+            await broadcast_to_project(project_id, {
+                "type": "workflow_ready",
+                "message": "Workflow ready for step-by-step execution. Use Execute Next Node to continue."
+            })
+            return  # Don't execute automatically
+        
+        # Execute workflow with tracking (automatic mode)
         results = await execute_with_tracking(calculator, project_id, nodes)
         
         # Convert results to JSON-serializable format
@@ -372,71 +975,249 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
             logger.error(f"Error extracting hole positions: {e}")
             # Continue even if hole positions fail
         
-        # Node 7: Extract Component Data (dimensions and pin diameter for each component)
-        async def extract_component_data():
+        # Component data workflows executed in parallel branches
+        
+        # Dimension workflow nodes (sequential)
+        async def search_urls():
             await send_node_update(project_id, nodes[6], "running", 
                                  {"tht_components": results.get('tht_components', [])})
             
-            def run_extract():
-                tht_components_raw = results.get('tht_components', [])
-                component_data_results = []
+            def run_search():
+                from nodes.component_dimensions.search_urls_node import SearchUrlsNode
+                tht_components = results.get('tht_components', [])
+                all_search_results = {}
                 
-                for comp in tht_components_raw:
-                    ref_id = comp.get('ref_id', '')
+                search_node = SearchUrlsNode(model="gpt-4o")
+                
+                for comp in tht_components:
                     manufacturer = comp.get('manufacturer_name', '')
                     part_number = comp.get('manufacturer_part_number', '')
+                    ref_id = comp.get('ref_id', '')
                     
-                    # Extract dimensions using DimensionWorkflow
-                    dimension_state = calculator.dimension_workflow.execute(
-                        manufacturer=manufacturer,
-                        part_number=part_number
-                    )
-                    dimensions = dimension_state.get('dimensions', {})
-                    
-                    # Extract pin diameter using PinDiameterWorkflow
-                    pin_state = calculator.pin_diameter_workflow.execute(
-                        ref_id=ref_id,
-                        manufacturer_name=manufacturer,
-                        manufacturer_part_number=part_number
-                    )
-                    
-                    component_data_results.append({
-                        'ref_id': ref_id,
-                        'width': dimensions.get('width', 0),
-                        'length': dimensions.get('length', 0),
-                        'pin_diameter': pin_state.get('pin_diameter', 0)
-                    })
+                    if manufacturer and part_number:
+                        state = {
+                            "manufacturer": manufacturer,
+                            "part_number": part_number,
+                            "search_query": "",
+                            "candidate_urls": []
+                        }
+                        result_state = search_node.execute(state)
+                        all_search_results[ref_id] = result_state
                 
-                return component_data_results
+                return all_search_results
             
-            result = await loop.run_in_executor(executor, run_extract)
+            result = await loop.run_in_executor(executor, run_search)
             await send_node_update(project_id, nodes[6], "completed",
                                  {"tht_components": results.get('tht_components', [])},
-                                 {"component_data": result})
-            return ('component_data', result)
+                                 {"url_search_results": result})
+            return ('url_search_results', result)
         
-        # Node 8: Match Pins to Holes
-        async def match_pins_to_holes():
+        async def scrape_attributes():
             await send_node_update(project_id, nodes[7], "running", 
-                                 {"tht_components": calculator.tht_components,
+                                 {"url_search_results": results.get('url_search_results', {})})
+            
+            def run_scrape():
+                from nodes.component_dimensions.scrape_attributes_node import ScrapeAttributesNode
+                url_results = results.get('url_search_results', {})
+                all_attribute_results = {}
+                
+                scrape_node = ScrapeAttributesNode(calculator.llm_json)
+                
+                for ref_id, search_state in url_results.items():
+                    if search_state.get('candidate_urls'):
+                        attribute_state = scrape_node.execute(search_state)
+                        all_attribute_results[ref_id] = attribute_state
+                    else:
+                        # No URLs found, pass through the state
+                        all_attribute_results[ref_id] = search_state
+                
+                return all_attribute_results
+            
+            result = await loop.run_in_executor(executor, run_scrape)
+            await send_node_update(project_id, nodes[7], "completed",
+                                 {"url_search_results": results.get('url_search_results', {})},
+                                 {"attribute_results": result})
+            return ('attribute_results', result)
+        
+        async def infer_dimensions():
+            await send_node_update(project_id, nodes[8], "running", 
+                                 {"attribute_results": results.get('attribute_results', {})})
+            
+            def run_infer():
+                from nodes.component_dimensions.infer_dimensions_node import InferDimensionsNode
+                attribute_results = results.get('attribute_results', {})
+                all_dimension_results = {}
+                
+                infer_node = InferDimensionsNode(calculator.llm_json)
+                
+                for ref_id, attribute_state in attribute_results.items():
+                    dimension_state = infer_node.execute(attribute_state)
+                    all_dimension_results[ref_id] = dimension_state
+                
+                return all_dimension_results
+            
+            result = await loop.run_in_executor(executor, run_infer)
+            await send_node_update(project_id, nodes[8], "completed",
+                                 {"attribute_results": results.get('attribute_results', {})},
+                                 {"dimension_results": result})
+            return ('dimension_results', result)
+        
+        # Pin diameter workflow nodes (sequential)
+        async def web_search():
+            await send_node_update(project_id, nodes[9], "running", 
+                                 {"tht_components": results.get('tht_components', [])})
+            
+            def run_web_search():
+                from nodes.pin_diameter.web_search_node import WebSearchNode
+                tht_components = results.get('tht_components', [])
+                all_web_search_results = {}
+                
+                web_search_node = WebSearchNode(calculator.llm_vision)
+                
+                for comp in tht_components:
+                    manufacturer = comp.get('manufacturer_name', '')
+                    part_number = comp.get('manufacturer_part_number', '')
+                    ref_id = comp.get('ref_id', '')
+                    
+                    logger.info(f"Processing web search for {ref_id}: {manufacturer} {part_number}")
+                    
+                    if manufacturer and part_number:
+                        try:
+                            state = {
+                                "ref_id": ref_id,
+                                "manufacturer_name": manufacturer,
+                                "manufacturer_part_number": part_number,
+                                "search_query": "",
+                                "search_results": []
+                            }
+                            result_state = web_search_node.execute(state)
+                            all_web_search_results[ref_id] = result_state
+                            logger.info(f"Web search completed for {ref_id}")
+                        except Exception as e:
+                            logger.error(f"Web search failed for {ref_id}: {e}")
+                            # Continue with empty results for this component
+                            all_web_search_results[ref_id] = {
+                                "ref_id": ref_id,
+                                "manufacturer_name": manufacturer,
+                                "manufacturer_part_number": part_number,
+                                "search_query": "",
+                                "search_results": []
+                            }
+                
+                return all_web_search_results
+            
+            result = await loop.run_in_executor(executor, run_web_search)
+            await send_node_update(project_id, nodes[9], "completed",
+                                 {"tht_components": results.get('tht_components', [])},
+                                 {"web_search_results": result})
+            return ('web_search_results', result)
+        
+        async def scrape_pdf():
+            await send_node_update(project_id, nodes[10], "running", 
+                                 {"web_search_results": results.get('web_search_results', {})})
+            
+            def run_scrape_pdf():
+                from nodes.pin_diameter.scrape_pdf_node import ScrapePdfNode
+                web_search_results = results.get('web_search_results', {})
+                all_pdf_results = {}
+                
+                scrape_pdf_node = ScrapePdfNode(calculator.llm_vision)
+                
+                for ref_id, search_state in web_search_results.items():
+                    try:
+                        if search_state.get('search_results'):
+                            logger.info(f"Scraping PDF for {ref_id}")
+                            pdf_state = scrape_pdf_node.execute(search_state)
+                            all_pdf_results[ref_id] = pdf_state
+                            logger.info(f"PDF scrape completed for {ref_id}")
+                        else:
+                            # No PDFs found, pass through the state
+                            logger.info(f"No PDFs found for {ref_id}, passing through state")
+                            all_pdf_results[ref_id] = search_state
+                    except Exception as e:
+                        logger.error(f"PDF scraping failed for {ref_id}: {e}")
+                        # Continue with empty state for this component
+                        all_pdf_results[ref_id] = search_state
+                
+                return all_pdf_results
+            
+            result = await loop.run_in_executor(executor, run_scrape_pdf)
+            await send_node_update(project_id, nodes[10], "completed",
+                                 {"web_search_results": results.get('web_search_results', {})},
+                                 {"pdf_scrape_results": result})
+            return ('pdf_scrape_results', result)
+        
+        async def pin_diameter_from_image():
+            await send_node_update(project_id, nodes[11], "running", 
+                                 {"pdf_scrape_results": results.get('pdf_scrape_results', {})})
+            
+            def run_pin_diameter():
+                from nodes.pin_diameter.pin_diameter_from_image_node import PinDiameterFromImageNode
+                pdf_results = results.get('pdf_scrape_results', {})
+                all_pin_diameter_results = {}
+                
+                pin_diameter_node = PinDiameterFromImageNode(calculator.llm_json, calculator.llm_vision)
+                
+                for ref_id, pdf_state in pdf_results.items():
+                    try:
+                        logger.info(f"Extracting pin diameter from image for {ref_id}")
+                        logger.info(f"PDF state for {ref_id}: {pdf_state}")
+                        pin_diameter_state = pin_diameter_node.execute(pdf_state)
+                        all_pin_diameter_results[ref_id] = pin_diameter_state
+                        logger.info(f"Pin diameter extraction completed for {ref_id}: {pin_diameter_state.get('pin_diameter', 'N/A')}")
+                    except Exception as e:
+                        logger.error(f"Pin diameter extraction failed for {ref_id}: {e}")
+                        import traceback
+                        logger.error(f"Pin diameter extraction traceback for {ref_id}: {traceback.format_exc()}")
+                        # Continue with default pin diameter for this component
+                        all_pin_diameter_results[ref_id] = {
+                            **pdf_state,
+                            "pin_diameter": 0.0
+                        }
+                
+                return all_pin_diameter_results
+            
+            result = await loop.run_in_executor(executor, run_pin_diameter)
+            await send_node_update(project_id, nodes[11], "completed",
+                                 {"pdf_scrape_results": results.get('pdf_scrape_results', {})},
+                                 {"pin_diameter_results": result})
+            return ('pin_diameter_results', result)
+        
+        # Node 12: Match Pins to Holes
+        async def match_pins_to_holes():
+            await send_node_update(project_id, nodes[12], "running", 
+                                 {"dimension_results": results.get('dimension_results', {}),
+                                  "pin_diameter_results": results.get('pin_diameter_results', {}),
                                   "holes": calculator.holes,
                                   "positions": results.get('positions', {})})
             
             def run_match():
-                component_data = results.get('component_data', [])
+                dimension_results = results.get('dimension_results', {})
+                pin_diameter_results = results.get('pin_diameter_results', {})
                 positions = results.get('positions', {})
+                
+                logger.info(f"Matching pins to holes: {len(dimension_results)} dimension results, {len(pin_diameter_results)} pin diameter results")
                 
                 # Build component objects for matching
                 from models import THTComponent
                 calculator.tht_components = []
                 component_width_and_length_results = None
-                pin_diameter_results = []
+                pin_diameter_results_list = []
                 
-                for comp_data in component_data:
-                    ref_id = comp_data['ref_id']
-                    width = comp_data['width']
-                    length = comp_data['length']
-                    pin_diameter = comp_data['pin_diameter']
+                # Combine dimension and pin diameter results
+                all_ref_ids = set(dimension_results.keys()) | set(pin_diameter_results.keys())
+                
+                for ref_id in all_ref_ids:
+                    dimension_state = dimension_results.get(ref_id, {})
+                    pin_diameter_state = pin_diameter_results.get(ref_id, {})
+                    
+                    dimensions = dimension_state.get('dimensions', {})
+                    width = dimensions.get('width', 0)
+                    length = dimensions.get('length', 0)
+                    pin_diameter = pin_diameter_state.get('pin_diameter', 0.0)
+                    
+                    # Debug logging to see what we're getting
+                    logger.info(f"Component {ref_id}: width={width}, length={length}, pin_diameter={pin_diameter}")
                     
                     if component_width_and_length_results is None:
                         component_width_and_length_results = {
@@ -444,7 +1225,7 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
                             "length": length,
                         }
                     
-                    pin_diameter_results.append({
+                    pin_diameter_results_list.append({
                         "ref_id": ref_id,
                         "pin_diameter": pin_diameter
                     })
@@ -465,20 +1246,20 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
                     holes=calculator.holes,
                     component_center_positions=positions,
                     component_width_and_length_results=component_width_and_length_results,
-                    pin_diameter_results=pin_diameter_results
+                    pin_diameter_results=pin_diameter_results_list
                 )
                 return matches
             
             result = await loop.run_in_executor(executor, run_match)
-            await send_node_update(project_id, nodes[7], "completed",
+            await send_node_update(project_id, nodes[12], "completed",
                                  {"tht_components": calculator.tht_components,
                                   "holes": calculator.holes},
                                  {"matches": result if result else []})
             return ('matches', result)
         
-        # Node 9: Calculate Solder Volume
+        # Node 13: Calculate Solder Volume
         async def calculate_solder_volume():
-            await send_node_update(project_id, nodes[8], "running", 
+            await send_node_update(project_id, nodes[13], "running", 
                                  {"matches": results.get('matches', [])})
             
             def run_calculate():
@@ -486,19 +1267,68 @@ async def execute_with_tracking(calculator: THTSolderCalculator, project_id: str
                 return calculator.calculate_volume_node(matches=matches)
             
             result = await loop.run_in_executor(executor, run_calculate)
-            await send_node_update(project_id, nodes[8], "completed",
+            await send_node_update(project_id, nodes[13], "completed",
                                  {"matches": results.get('matches', [])},
                                  {"solder_volumes": result if result else []})
             return ('solder_volumes', result)
         
-        # Execute remaining nodes sequentially
+        # Execute dimension workflow sequentially
         try:
-            comp_data_key, comp_data_value = await extract_component_data()
-            results[comp_data_key] = comp_data_value
+            logger.info("Starting dimension workflow")
+            url_search_key, url_search_value = await search_urls()
+            results[url_search_key] = url_search_value
+            logger.info(f"URL search completed with {len(url_search_value)} results")
+            
+            attribute_key, attribute_value = await scrape_attributes()
+            results[attribute_key] = attribute_value
+            logger.info(f"Attribute scraping completed with {len(attribute_value)} results")
+            
+            dimension_key, dimension_value = await infer_dimensions()
+            results[dimension_key] = dimension_value
+            logger.info(f"Dimension inference completed with {len(dimension_value)} results")
         except Exception as e:
-            logger.error(f"Error extracting component data: {e}")
-            raise
+            logger.error(f"Error in dimension workflow: {e}")
+            # Set empty dimension results to ensure consistency
+            results['url_search_results'] = {}
+            results['attribute_results'] = {}
+            results['dimension_results'] = {}
         
+        # Execute pin diameter workflow sequentially  
+        try:
+            logger.info("Starting pin diameter workflow")
+            web_search_key, web_search_value = await web_search()
+            results[web_search_key] = web_search_value
+            logger.info(f"Web search completed with {len(web_search_value)} results")
+            
+            pdf_key, pdf_value = await scrape_pdf()
+            results[pdf_key] = pdf_value
+            logger.info(f"PDF scraping completed with {len(pdf_value)} results")
+            
+            pin_diameter_key, pin_diameter_value = await pin_diameter_from_image()
+            results[pin_diameter_key] = pin_diameter_value
+            logger.info(f"Pin diameter extraction completed with {len(pin_diameter_value)} results")
+            
+            # Debug: Print pin diameter results
+            for ref_id, result in pin_diameter_value.items():
+                pin_diameter = result.get('pin_diameter', 'N/A')
+                logger.info(f"Final pin diameter for {ref_id}: {pin_diameter}")
+                
+        except Exception as e:
+            logger.error(f"Error in pin diameter workflow: {e}")
+            import traceback
+            logger.error(f"Pin diameter workflow traceback: {traceback.format_exc()}")
+            # Set empty pin diameter results to ensure consistency
+            results['web_search_results'] = {}
+            results['pdf_scrape_results'] = {}
+            results['pin_diameter_results'] = {}
+        
+        # Wait for both workflows to complete before proceeding
+        logger.info("Both component data workflows completed. Proceeding to match pins to holes.")
+        logger.info(f"Available results keys: {list(results.keys())}")
+        logger.info(f"Dimension results available: {'dimension_results' in results}")
+        logger.info(f"Pin diameter results available: {'pin_diameter_results' in results}")
+        
+        # Execute remaining nodes sequentially - only after both workflows are done
         try:
             matches_key, matches_value = await match_pins_to_holes()
             results[matches_key] = matches_value
@@ -531,13 +1361,21 @@ def serialize_data(data: Any) -> Any:
     """Recursively serialize data, converting dataclasses to dicts"""
     if data is None:
         return None
+    if isinstance(data, bytes):
+        return f"<bytes: {len(data)} bytes>"  # Handle bytes objects
     if is_dataclass(data):
         return asdict(data)
     if isinstance(data, list):
         return [serialize_data(item) for item in data]
     if isinstance(data, dict):
         return {key: serialize_data(value) for key, value in data.items()}
-    return data
+    # Handle other non-serializable types
+    try:
+        import json
+        json.dumps(data)
+        return data
+    except (TypeError, ValueError):
+        return str(data)  # Fallback to string representation
 
 
 async def send_node_update(project_id: str, node_name: str, status: str, 
