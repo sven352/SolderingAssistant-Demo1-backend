@@ -1,2 +1,6 @@
 # python env
 env_flexi_backend/
+
+nodes/projects/
+nodes/tests/
+__pycache__/
