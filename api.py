@@ -771,7 +771,7 @@ async def execute_analysis_workflow(project_id: str, project_dir: str):
         workflow_states[project_id] = WorkflowState(
             project_id=project_id,
             nodes=nodes,
-            mode=ExecutionMode.AUTOMATIC,  # Default to automatic mode
+            mode=ExecutionMode.STEP_BY_STEP,  # Default to step-by-step mode for individual node control
             node_dependencies=get_node_dependencies()
         )
     else:
