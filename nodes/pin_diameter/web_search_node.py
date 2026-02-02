@@ -1,7 +1,10 @@
 """Simplified web search node for finding PDF datasheets."""
 
 import logging
+import os
 import re
+import time
+import requests
 from typing import Dict, Any, List
 from langchain_openai import ChatOpenAI
 from duckduckgo_search import DDGS
@@ -75,17 +78,38 @@ class WebSearchNode:
             logger.info(f"Strategy {i}/{len(strategies)}: {query}")
             
             try:
-                # Perform REAL web search using DuckDuckGo
-                with DDGS() as ddgs:
-                    search_results = list(ddgs.text(query, max_results=10))
+                # Try multiple search engines as fallbacks
+                search_engines = [
+                    ('DuckDuckGo', self._search_duckduckgo),
+                    ('Google', self._search_google),
+                    ('Bing', self._search_bing)
+                ]
                 
-                logger.info(f"DuckDuckGo returned {len(search_results)} results")
+                search_results = []
+                for engine_name, search_func in search_engines:
+                    try:
+                        logger.info(f"Trying {engine_name} search engine for: {query}")
+                        engine_results = search_func(query, max_results=10)
+                        
+                        if engine_results:
+                            logger.info(f"Found {len(engine_results)} results using {engine_name}")
+                            search_results = engine_results
+                            break
+                        else:
+                            logger.warning(f"No results found using {engine_name}")
+                    except Exception as engine_error:
+                        logger.warning(f"{engine_name} search failed: {str(engine_error)}")
+                        continue
+                
+                if not search_results:
+                    logger.error(f"All search engines failed for query: {query}")
+                    continue
                 
                 # Extract URLs and metadata
                 for result in search_results:
-                    url = result.get('href', '')
-                    title = result.get('title', '')
-                    snippet = result.get('body', '')
+                    url = result.get('url') or result.get('href', '')
+                    title = result.get('title') or result.get('name', '')
+                    snippet = result.get('snippet') or result.get('body', '')
                     
                     if url:
                         all_urls.append(url)
@@ -258,3 +282,150 @@ Example output: 3,1,7,2"""
         # Take prefix before numbers or special chars
         match = re.match(r'^([A-Z]+\d*[A-Z]*)', part_number.upper())
         return match.group(1) if match else part_number
+
+    def _search_duckduckgo(self, query: str, max_results: int = 10) -> List[Dict[str, Any]]:
+        """Search for PDFs using DuckDuckGo.
+        
+        Args:
+            query: Search query
+            max_results: Maximum number of results to return
+            
+        Returns:
+            List of search results with url, title, snippet fields
+        """
+        try:
+            with DDGS() as ddgs:
+                results = []
+                for result in ddgs.text(query, max_results=max_results):
+                    url = result.get('href', '')
+                    title = result.get('title', '')
+                    snippet = result.get('body', '')
+                    
+                    if url:
+                        results.append({
+                            'url': url,
+                            'title': title,
+                            'snippet': snippet,
+                            'source': 'duckduckgo'
+                        })
+                
+                return results
+        except Exception as e:
+            logger.error(f"Error searching DuckDuckGo: {str(e)}")
+            return []
+    
+    def _search_google(self, query: str, max_results: int = 10) -> List[Dict[str, Any]]:
+        """Search for PDFs using Google Custom Search API.
+        
+        Args:
+            query: Search query
+            max_results: Maximum number of results to return
+            
+        Returns:
+            List of search results with url, title, snippet fields
+        """
+        try:
+            api_key = os.getenv('GOOGLE_API_KEY')
+            search_engine_id = os.getenv('GOOGLE_SEARCH_ENGINE_ID')
+            
+            if not api_key or not search_engine_id:
+                logger.warning("Google API credentials not configured (GOOGLE_API_KEY, GOOGLE_SEARCH_ENGINE_ID)")
+                return []
+            
+            # Add filetype:pdf to the query for better PDF results
+            if 'filetype:pdf' not in query:
+                pdf_query = f"{query} filetype:pdf"
+            else:
+                pdf_query = query
+            
+            url = "https://www.googleapis.com/customsearch/v1"
+            params = {
+                'key': api_key,
+                'cx': search_engine_id,
+                'q': pdf_query,
+                'num': min(max_results, 10)  # Google allows max 10 per request
+            }
+            
+            response = requests.get(url, params=params, timeout=10)
+            response.raise_for_status()
+            
+            data = response.json()
+            results = []
+            
+            for item in data.get('items', []):
+                url = item.get('link', '')
+                title = item.get('title', '')
+                snippet = item.get('snippet', '')
+                
+                if url:
+                    results.append({
+                        'url': url,
+                        'title': title,
+                        'snippet': snippet,
+                        'source': 'google'
+                    })
+            
+            return results
+            
+        except Exception as e:
+            logger.error(f"Error searching Google: {str(e)}")
+            return []
+    
+    def _search_bing(self, query: str, max_results: int = 10) -> List[Dict[str, Any]]:
+        """Search for PDFs using Bing Search API.
+        
+        Args:
+            query: Search query
+            max_results: Maximum number of results to return
+            
+        Returns:
+            List of search results with url, title, snippet fields
+        """
+        try:
+            api_key = os.getenv('BING_API_KEY')
+            
+            if not api_key:
+                logger.warning("Bing API key not configured (BING_API_KEY)")
+                return []
+            
+            # Add filetype:pdf to the query for better PDF results
+            if 'filetype:pdf' not in query:
+                pdf_query = f"{query} filetype:pdf"
+            else:
+                pdf_query = query
+            
+            url = "https://api.bing.microsoft.com/v7.0/search"
+            headers = {
+                'Ocp-Apim-Subscription-Key': api_key
+            }
+            params = {
+                'q': pdf_query,
+                'count': min(max_results, 50),  # Bing allows up to 50
+                'textDecorations': False,
+                'textFormat': 'Raw'
+            }
+            
+            response = requests.get(url, headers=headers, params=params, timeout=10)
+            response.raise_for_status()
+            
+            data = response.json()
+            results = []
+            
+            for item in data.get('webPages', {}).get('value', []):
+                url = item.get('url', '')
+                title = item.get('name', '')
+                snippet = item.get('snippet', '')
+                
+                if url:
+                    results.append({
+                        'url': url,
+                        'title': title,
+                        'snippet': snippet,
+                        'source': 'bing'
+                    })
+            
+            return results
+            
+        except Exception as e:
+            logger.error(f"Error searching Bing: {str(e)}")
+            return []

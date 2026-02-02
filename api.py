@@ -9,12 +9,17 @@ import shutil
 import asyncio
 import json
 import logging
+import os
 from typing import Dict, List, Any, Optional
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 import functools
 from dataclasses import asdict, is_dataclass
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 from tht_solder_calc_refactored import THTSolderCalculator  # assumes same folder as api.py
 
@@ -1391,3 +1396,7 @@ async def send_node_update(project_id: str, node_name: str, status: str,
     }
     await broadcast_to_project(project_id, message)
 
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8003)
