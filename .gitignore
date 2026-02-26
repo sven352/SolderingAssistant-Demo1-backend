@@ -4,3 +4,4 @@ env_flexi_backend/
 nodes/projects/
 nodes/tests/
 __pycache__/
+.env
