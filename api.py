@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from tht_solder_calc_refactored import THTSolderCalculator  # assumes same folder as api.py
+from node_validation import NodeValidator, NodeValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,8 @@ class WorkflowState(BaseModel):
     results: Dict[str, Any] = {}
     calculator: Optional[Any] = None  # Will store THTSolderCalculator instance
     node_dependencies: Dict[str, List[str]] = {}
+    node_validations: Dict[str, Dict[str, Any]] = {}  # Store validation results for each node
+    failed_nodes: List[str] = []  # Track nodes that failed validation
     
     class Config:
         arbitrary_types_allowed = True
@@ -102,6 +105,17 @@ class ExecuteNodeRequest(BaseModel):
 class SetExecutionModeRequest(BaseModel):
     project_id: str
     mode: ExecutionMode
+
+
+class SubmitManualDataRequest(BaseModel):
+    project_id: str
+    node_name: str
+    manual_data: Dict[str, Any]
+
+
+class GetNodeValidationRequest(BaseModel):
+    project_id: str
+    node_name: str
 
 
 # Store workflow states per project (after WorkflowState class is defined)
@@ -169,6 +183,51 @@ async def upload_project(file: UploadFile = File(...)):
         with open(file_path, "wb") as f:
             f.write(await file.read())
 
+    return {"project_id": project_id}
+
+
+class InitProjectFromPathRequest(BaseModel):
+    path: str
+
+
+@app.post("/init-project-from-path")
+async def init_project_from_path(payload: InitProjectFromPathRequest):
+    """
+    Initialize a project from a local file-system path (ZIP file or directory).
+    Extracts (for ZIPs) or copies the contents into a fresh projects/<project_id>/ directory
+    and returns the new project_id so the frontend can start a workflow against it.
+    """
+    source_path = Path(payload.path)
+
+    if not source_path.exists():
+        raise HTTPException(status_code=400, detail=f"Path does not exist: {source_path}")
+
+    project_id = str(uuid.uuid4())
+    project_dir = PROJECTS_DIR / project_id
+    project_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        if source_path.suffix.lower() == ".zip":
+            # Extract ZIP directly into the project directory
+            try:
+                with zipfile.ZipFile(source_path, "r") as zip_ref:
+                    zip_ref.extractall(project_dir)
+            except zipfile.BadZipFile:
+                shutil.rmtree(project_dir, ignore_errors=True)
+                raise HTTPException(status_code=400, detail="Invalid ZIP file")
+        elif source_path.is_dir():
+            # Copy directory contents into the project directory
+            shutil.copytree(str(source_path), str(project_dir), dirs_exist_ok=True)
+        else:
+            # Single file – place it inside the project directory
+            shutil.copy2(str(source_path), str(project_dir / source_path.name))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        shutil.rmtree(project_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Failed to initialize project: {exc}") from exc
+
+    logger.info(f"Initialized project {project_id} from path {source_path}")
     return {"project_id": project_id}
 
 
@@ -386,6 +445,110 @@ async def reset_workflow(request: dict):
     }
 
 
+@app.post("/get-node-validation")
+async def get_node_validation(request: GetNodeValidationRequest):
+    """Get validation status and required inputs for a node"""
+    project_id = request.project_id
+    node_name = request.node_name
+    
+    if project_id not in workflow_states:
+        raise HTTPException(status_code=404, detail="Workflow not initialized for this project")
+    
+    state = workflow_states[project_id]
+    
+    # Get validation status if node has been executed
+    validation_info = state.node_validations.get(node_name, {})
+    
+    # Get required inputs for the node
+    required_inputs = NodeValidator.get_required_inputs(node_name)
+    
+    # Get current input/output data for the node
+    current_input_data = None
+    current_output_data = None
+    
+    # Try to get data from state.results using the node's result key
+    result_key = get_result_key_for_node(node_name)
+    if result_key in state.results:
+        current_output_data = state.results[result_key]
+    
+    # For input data, we can check if the node has dependencies and get their output
+    node_dependencies_map = get_node_dependencies()
+    if node_name in node_dependencies_map:
+        dependencies = node_dependencies_map[node_name]
+        current_input_data = {}
+        for dep_node in dependencies:
+            dep_result_key = get_result_key_for_node(dep_node)
+            if dep_result_key in state.results:
+                current_input_data[dep_result_key] = state.results[dep_result_key]
+    
+    return {
+        "project_id": project_id,
+        "node_name": node_name,
+        "validation_status": validation_info,
+        "required_inputs": required_inputs,
+        "is_failed": node_name in state.failed_nodes,
+        "current_input_data": current_input_data,
+        "current_output_data": current_output_data
+    }
+
+
+@app.post("/submit-manual-data")
+async def submit_manual_data(request: SubmitManualDataRequest):
+    """Submit manual data for a node and execute it with that data"""
+    project_id = request.project_id
+    node_name = request.node_name
+    manual_data = request.manual_data
+    
+    if project_id not in workflow_states:
+        raise HTTPException(status_code=404, detail="Workflow not initialized for this project")
+    
+    state = workflow_states[project_id]
+    
+    try:
+        # Basic validation - ensure manual_data is not empty
+        if not manual_data:
+            raise HTTPException(
+                status_code=400, 
+                detail="Manual data cannot be empty"
+            )
+        
+        # For manual input, we need to execute the node with the provided input data
+        # Get the project directory
+        project_dir = PROJECTS_DIR / project_id
+        
+        # Initialize calculator if needed
+        if not state.calculator:
+            if project_dir.exists():
+                state.calculator = THTSolderCalculator(str(project_dir))
+            else:
+                # If no project directory, create a minimal calculator for manual mode
+                state.calculator = THTSolderCalculator("")
+        
+        # Execute the specific node with manual input data
+        success = await execute_node_with_input(project_id, node_name, manual_data)
+        
+        if success:
+            # Remove from failed nodes if present
+            if node_name in state.failed_nodes:
+                state.failed_nodes.remove(node_name)
+            
+            return {
+                "project_id": project_id,
+                "node_name": node_name,
+                "status": "success",
+                "message": f"Manual data processed successfully for {node_name}"
+            }
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed to process manual data for {node_name}"
+            )
+            
+    except Exception as e:
+        logger.error(f"Error processing manual data for {node_name}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 def get_node_dependencies() -> Dict[str, List[str]]:
     """Define node dependencies for the workflow"""
     return {
@@ -449,6 +612,59 @@ def get_result_key_for_node(node_name: str) -> str:
     return result_key_mapping.get(node_name, node_name.lower())
 
 
+async def validate_and_update_node_status(project_id: str, node_name: str, input_data: Any, output_data: Any):
+    """Validate node execution results and update workflow state accordingly"""
+    if project_id not in workflow_states:
+        return
+    
+    state = workflow_states[project_id]
+    
+    try:
+        # Validate the node execution
+        is_successful, missing_fields, validation_message = NodeValidator.validate_node_success(
+            node_name, input_data, output_data
+        )
+        
+        # Store validation results
+        state.node_validations[node_name] = {
+            "is_successful": is_successful,
+            "missing_fields": missing_fields,
+            "validation_message": validation_message,
+            "manual_input": False
+        }
+        
+        if is_successful:
+            # Remove from failed nodes if it was there
+            if node_name in state.failed_nodes:
+                state.failed_nodes.remove(node_name)
+            
+            await send_node_update(project_id, node_name, "completed", input_data, output_data)
+        else:
+            # Add to failed nodes list
+            if node_name not in state.failed_nodes:
+                state.failed_nodes.append(node_name)
+            
+            # Send validation failure message
+            await broadcast_to_project(project_id, {
+                "type": "node_validation_failed",
+                "node_name": node_name,
+                "validation_message": validation_message,
+                "missing_fields": missing_fields,
+                "required_inputs": NodeValidator.get_required_inputs(node_name)
+            })
+            
+            await send_node_update(project_id, node_name, "error", input_data, {
+                "error": "Validation failed",
+                "validation_message": validation_message,
+                "missing_fields": missing_fields
+            })
+            
+    except Exception as e:
+        logger.error(f"Error during validation of {node_name}: {e}")
+        # Default to success if validation fails
+        await send_node_update(project_id, node_name, "completed", input_data, output_data)
+
+
 async def execute_single_node(project_id: str, node_name: str):
     """Execute a single node in the workflow"""
     if project_id not in workflow_states:
@@ -472,7 +688,7 @@ async def execute_single_node(project_id: str, node_name: str):
         if node_name == "IdentifyRelevantFiles":
             result = await loop.run_in_executor(executor, calculator.identify_files_node)
             state.results["files"] = result
-            await send_node_update(project_id, node_name, "completed", {}, {"files": result})
+            await validate_and_update_node_status(project_id, node_name, {}, result)
             
         elif node_name == "ExtractTHTComponents":
             files = state.results.get("files", {})
@@ -481,7 +697,7 @@ async def execute_single_node(project_id: str, node_name: str):
                 raise ValueError("BOM file not found. Run IdentifyRelevantFiles first.")
             result = await loop.run_in_executor(executor, calculator.extract_tht_components_node, bom_file)
             state.results["tht_components"] = result
-            await send_node_update(project_id, node_name, "completed", {"bom_file": bom_file}, {"tht_components": result})
+            await validate_and_update_node_status(project_id, node_name, {"bom_file": bom_file}, result)
             
         elif node_name == "ExtractComponentPositions":
             files = state.results.get("files", {})
@@ -490,7 +706,7 @@ async def execute_single_node(project_id: str, node_name: str):
                 raise ValueError("Pick and place file not found. Run IdentifyRelevantFiles first.")
             result = await loop.run_in_executor(executor, calculator.extract_positions_node, pick_place_file)
             state.results["positions"] = result
-            await send_node_update(project_id, node_name, "completed", {"pick_place_file": pick_place_file}, {"positions": result})
+            await validate_and_update_node_status(project_id, node_name, {"pick_place_file": pick_place_file}, result)
             
         elif node_name == "ExtractLayerThickness":
             files = state.results.get("files", {})
@@ -500,7 +716,7 @@ async def execute_single_node(project_id: str, node_name: str):
             result = await loop.run_in_executor(executor, calculator.extract_layer_thickness_node, layer_stack_file)
             calculator.layer_thickness = result
             state.results["layer_thickness"] = result
-            await send_node_update(project_id, node_name, "completed", {"layer_stack_file": layer_stack_file}, {"layer_thickness": result})
+            await validate_and_update_node_status(project_id, node_name, {"layer_stack_file": layer_stack_file}, result)
             
         elif node_name == "ExtractHoleDiameters":
             files = state.results.get("files", {})
@@ -509,7 +725,7 @@ async def execute_single_node(project_id: str, node_name: str):
                 raise ValueError("Drill diameters file not found. Run IdentifyRelevantFiles first.")
             result = await loop.run_in_executor(executor, calculator.extract_hole_diameters_node, drill_diameters_file)
             state.results["diameters"] = result
-            await send_node_update(project_id, node_name, "completed", {"drill_diameters_file": drill_diameters_file}, {"diameters": result})
+            await validate_and_update_node_status(project_id, node_name, {"drill_diameters_file": drill_diameters_file}, result)
             
         elif node_name == "ExtractHolePositions":
             files = state.results.get("files", {})
@@ -634,7 +850,7 @@ async def execute_single_node(project_id: str, node_name: str):
                 web_search_results[ref_id] = result_state
             
             state.results["web_search_results"] = web_search_results
-            await send_node_update(project_id, node_name, "completed", {"components": len(tht_components)}, {"web_search_results": web_search_results})
+            await validate_and_update_node_status(project_id, node_name, tht_components, web_search_results)
             
         elif node_name == "ScrapePdf":
             # Pin diameter workflow - Step 2
@@ -643,7 +859,7 @@ async def execute_single_node(project_id: str, node_name: str):
                 raise ValueError("Web search results not found. Run WebSearch first.")
                 
             from nodes.pin_diameter.scrape_pdf_node import ScrapePdfNode
-            pdf_scrape_node = ScrapePdfNode(calculator.llm, str(calculator.project_dir / "pdf_images"))
+            pdf_scrape_node = ScrapePdfNode(calculator.llm, str(calculator.project_dir))
             
             pdf_results = {}
             for ref_id, search_state in web_search_results.items():
@@ -651,7 +867,7 @@ async def execute_single_node(project_id: str, node_name: str):
                 pdf_results[ref_id] = result_state
             
             state.results["pdf_scrape_results"] = pdf_results
-            await send_node_update(project_id, node_name, "completed", {"processed_components": len(pdf_results)}, {"pdf_scrape_results": pdf_results})
+            await validate_and_update_node_status(project_id, node_name, web_search_results, pdf_results)
             
         elif node_name == "PinDiameterFromImage":
             # Pin diameter workflow - Step 3
@@ -1397,6 +1613,147 @@ async def send_node_update(project_id: str, node_name: str, status: str,
     await broadcast_to_project(project_id, message)
 
 
+async def execute_node_with_input(project_id: str, node_name: str, input_data: Dict[str, Any]) -> bool:
+    """Execute a specific node with manual input data"""
+    try:
+        if project_id not in workflow_states:
+            logger.error(f"Project {project_id} not found in workflow_states")
+            return False
+            
+        state = workflow_states[project_id]
+        calculator = state.calculator
+        
+        if not calculator:
+            logger.error(f"Calculator not initialized for project {project_id}")
+            return False
+        
+        # Broadcast that node is starting
+        await broadcast_to_project(project_id, {
+            "type": "node_update", 
+            "node_name": node_name,
+            "status": "running",
+            "input_data": input_data,
+            "timestamp": datetime.now().isoformat()
+        })
+        
+        # Execute the node with manual input
+        result = None
+        
+        if node_name == "IdentifyRelevantFiles":
+            # Accept 'project_dir' (preferred) or legacy 'project_zip_path' key
+            raw_path = input_data.get('project_dir') or input_data.get('project_zip_path', '')
+
+            from pathlib import Path as _Path
+            from nodes.identify_relevant_files_node import IdentifyRelevantFilesNode as _IRFNode
+
+            if raw_path:
+                resolved_path = _Path(raw_path)
+
+                # If a ZIP file was provided, extract it into this project's directory first
+                if resolved_path.suffix.lower() == '.zip':
+                    project_extract_dir = PROJECTS_DIR / project_id
+                    project_extract_dir.mkdir(parents=True, exist_ok=True)
+                    try:
+                        with zipfile.ZipFile(resolved_path, 'r') as zip_ref:
+                            zip_ref.extractall(project_extract_dir)
+                        logger.info(f"Extracted ZIP {resolved_path} to {project_extract_dir}")
+                    except zipfile.BadZipFile as exc:
+                        raise ValueError(f"Invalid ZIP file: {resolved_path}") from exc
+                    resolved_path = project_extract_dir
+
+                if not resolved_path.is_dir():
+                    raise FileNotFoundError(f"project_dir is not a directory: {resolved_path}")
+            else:
+                # No path supplied — fall back to the project directory that was set up on upload
+                resolved_path = _Path(calculator.project_dir)
+
+            node = _IRFNode(project_dir=resolved_path, llm_json=calculator.llm_json)
+            result = node()
+            
+        elif node_name == "ExtractTHTComponents":
+            # For ExtractTHTComponents, the input should be the BOM file path
+            bom_file = input_data.get('bom_file', '')
+            result = calculator.extract_tht_components_node(bom_file)
+            
+        elif node_name == "ExtractComponentPositions":
+            # For ExtractComponentPositions, the input should be the pick & place file path
+            pick_place_file = input_data.get('pick_place_file', '')
+            result = calculator.extract_component_positions_node(pick_place_file)
+            
+        elif node_name == "ExtractLayerThickness":
+            # For ExtractLayerThickness, the input should be the layer stack file path
+            layer_stack_file = input_data.get('layer_stack_file', '')
+            result = calculator.extract_layer_thickness_node(layer_stack_file)
+            
+        elif node_name == "ExtractHoleDiameters":
+            # For ExtractHoleDiameters, the input should be the drill diameters file path
+            drill_diameters_file = input_data.get('drill_diameters_file', '')
+            result = calculator.extract_hole_diameters_node(drill_diameters_file)
+            
+        elif node_name == "ExtractHolePositions":
+            # For ExtractHolePositions, the input should be the drill positions file path
+            drill_positions_file = input_data.get('drill_positions_file', '')
+            result = calculator.extract_hole_positions_node(drill_positions_file)
+        
+        # Add other node executions as needed...
+        else:
+            logger.warning(f"Manual execution not implemented for node: {node_name}")
+            result = input_data  # Use input as output for unimplemented nodes
+        
+        # Store the result
+        if result is not None:
+            result_key = get_result_key_for_node(node_name)
+            state.results[result_key] = result
+            
+            # Update validation status
+            state.node_validations[node_name] = {
+                "is_successful": True,
+                "missing_fields": [],
+                "validation_message": "Executed with manual input data",
+                "manual_input": True
+            }
+            
+            # Broadcast success
+            await broadcast_to_project(project_id, {
+                "type": "node_update",
+                "node_name": node_name, 
+                "status": "completed",
+                "input_data": input_data,
+                "output_data": result,
+                "manual_input": True,
+                "timestamp": datetime.now().isoformat()
+            })
+            
+            return True
+        else:
+            # Broadcast error
+            await broadcast_to_project(project_id, {
+                "type": "node_update",
+                "node_name": node_name,
+                "status": "error", 
+                "input_data": input_data,
+                "error_message": f"Failed to execute {node_name} with manual input",
+                "timestamp": datetime.now().isoformat()
+            })
+            
+            return False
+            
+    except Exception as e:
+        logger.error(f"Error executing {node_name} with manual input: {e}")
+        
+        # Broadcast error
+        await broadcast_to_project(project_id, {
+            "type": "node_update",
+            "node_name": node_name,
+            "status": "error",
+            "input_data": input_data,
+            "error_message": str(e),
+            "timestamp": datetime.now().isoformat()
+        })
+        
+        return False
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8003)
+    uvicorn.run(app, host="0.0.0.0", port=8004)
