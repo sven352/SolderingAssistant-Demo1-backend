@@ -1671,8 +1671,18 @@ async def execute_node_with_input(project_id: str, node_name: str, input_data: D
             result = node()
             
         elif node_name == "ExtractTHTComponents":
-            # For ExtractTHTComponents, the input should be the BOM file path
-            bom_file = input_data.get('bom_file', '')
+            # Accept dedicated 'bom_file' key OR the 'bom' key that comes from
+            # an IdentifyRelevantFiles-style dict (e.g. {bom, pick_and_place, ...})
+            bom_file = input_data.get('bom_file') or input_data.get('bom', '')
+
+            # If the user passed a full file-identification dict (all five file keys),
+            # store it in state.results['files'] so downstream nodes can find their
+            # files without requiring a separate IdentifyRelevantFiles manual input.
+            file_id_keys = {'bom', 'pick_and_place', 'layer_stack', 'drill_diameters', 'drill_positions'}
+            if file_id_keys.issubset(input_data.keys()) and 'files' not in state.results:
+                state.results['files'] = input_data
+                logger.info(f"Stored file identification dict in state.results['files'] from ExtractTHTComponents manual input")
+
             result = calculator.extract_tht_components_node(bom_file)
             
         elif node_name == "ExtractComponentPositions":
